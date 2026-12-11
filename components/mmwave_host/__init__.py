@@ -161,6 +161,13 @@ async def to_code(config):
     if hasattr(wifi, "request_wifi_scan_completion_listener"):
         wifi.request_wifi_scan_completion_listener()
         cg.add_define("MWCP_WIFI_SCAN_OWNERSHIP")
+    else:
+        import logging
+        logging.getLogger(__name__).warning(
+            "MWCP Wi-Fi SSID scan is disabled: ESPHome scan-ownership patch is missing. "
+            "Use the workspace patched ESPHome dashboard or scripts/build_host_profile.py "
+            "--mode patched; rebuild and upload firmware to enable wifi.scan."
+        )
     # Keeping the results disables ESPHome's configured-network filter, so the
     # UI sees every AP.
     wifi.request_wifi_scan_results()

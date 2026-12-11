@@ -171,7 +171,11 @@ def main() -> int:
     # this repository and is gitignored, and git apply silently skips every
     # hunk whose path is ignored. An isolated GIT_DIR applies the same bytes
     # in place, which is also what CI does with a system-wide install.
-    with tempfile.TemporaryDirectory() as git_dir:
+    with tempfile.TemporaryDirectory() as git_dir, tempfile.TemporaryDirectory() as patch_dir:
+        # autocrlf may have converted the patch itself on Windows. Normalize a
+        # temporary copy, never the dependency tree or the tracked evidence.
+        normalized_patch = Path(patch_dir) / PATCH_PATH.name
+        normalized_patch.write_bytes(PATCH_PATH.read_bytes().replace(b"\r\n", b"\n"))
         command = [
             "git",
             "--git-dir",
@@ -181,7 +185,7 @@ def main() -> int:
             "apply",
             "-p1",
             *(["--check"] if args.check else []),
-            str(PATCH_PATH),
+            str(normalized_patch),
         ]
         result = subprocess.run(command, cwd=package.parent, capture_output=True, text=True)
     if result.returncode != 0:

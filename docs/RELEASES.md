@@ -9,3 +9,27 @@ Run the **Publish** workflow explicitly on main with a version `vX.Y.Z-alpha.N` 
 Permanent assets are `release.json` and `firmware-bundle.zip`. Keep their schema, checksums, per-model paths and binary identity compatible. Beta may retain the tested Alpha binary version. Packaging/promotion validation is in scripts/releases.py; run `python -m unittest discover -s tests -p test_releases.py -v`.
 
 After a release succeeds, separately trigger **Publish GitHub Pages in mmwave-flasher** to refresh available versions. There is no Pages workflow in this repository. Website-only updates must not compile or republish firmware. See the [Pages operation guide](https://github.com/zomco/mmwave-flasher/blob/main/docs/PUBLISHING.md) for deployment approval and domain cutover.
+
+## Wi-Fi scan dependency
+
+Alpha builds use ESPHome **2026.9.1 with the reviewed scan-ownership patch**.
+`scripts/firmware-builder.Dockerfile` applies the hash-checked patch inside the
+actual compiler image; `release_build_entry.py` refuses pristine or mismatched
+sources before invoking the upstream build-action v7 packager. Applying the
+patch to the GitHub runner alone does not patch a build-action container.
+The output names and complete manifests still come from the upstream packager.
+
+Local builds must also use the patched dependency. The workspace LAN and
+devcontainer dashboards already build this image via
+`deploy/lan/esphome.Dockerfile`. For an isolated command-line environment use:
+
+```sh
+python scripts/build_host_profile.py --mode patched --venv .venv-host --yaml tests/r60abd1-esp32c3-host.yaml
+```
+
+A stock build remains supported, but explicitly warns at code generation that
+`wifi.scan` will return `UNSUPPORTED`. This preserves scan ownership instead of
+returning cached results from unrelated background scans. An existing device
+needs a newly compiled, patched firmware upload; updating the website alone
+cannot enable scanning. Rebuilding/redeploying dashboards and uploading
+firmware require the appropriate separate authorization.

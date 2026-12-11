@@ -1,0 +1,8 @@
+**
+!scripts/
+!scripts/apply_esphome_patch.py
+!scripts/release_build_entry.py
+!patches/
+!patches/*.patch
+!.esphome-build-action/
+!.esphome-build-action/entrypoint.py

@@ -59,13 +59,16 @@ jobs:
           e = os.environ
           assert channel(e['VERSION']) == e['CHANNEL'], 'Version/channel mismatch'
           if e['CHANNEL'] == 'alpha':
-              assert re.fullmatch(r'\d+\.\d+\.\d+', e['ESPHOME']), 'Pin an exact ESPHome version'
+              from scripts.apply_esphome_patch import PINNED_VERSION
+              assert e['ESPHOME'] == PINNED_VERSION, 'Use the scan-ownership validated ESPHome version'
           else:
               assert channel(e['ALPHA']) == 'alpha', 'Choose a published Alpha'
               assert e['TESTED'] == 'true' and e['EVIDENCE'].strip(), 'Hardware acceptance required'
           PY
       - name: Validate release tooling
-        run: python3 -m unittest discover -s tests -p test_releases.py -v
+        run: |
+          python3 -m unittest discover -s tests -p test_releases.py -v
+          python3 -m unittest discover -s tests -p test_release_scan_build.py -v
       - id: catalog
         name: Discover Completed models
         run: echo "configs=$(python3 scripts/releases.py catalog)" >> "$GITHUB_OUTPUT"
@@ -85,12 +88,25 @@ jobs:
           CONFIG: ${{ matrix.config }}
           VERSION: ${{ inputs.version }}
         run: python3 scripts/releases.py stamp "$CONFIG" "$VERSION"
-      - uses: esphome/build-action@v7
-        id: build
+      # Keep upstream artifact naming/packaging, but compile inside the patched
+      # image. Patching the runner would not affect build-action's container.
+      - uses: actions/checkout@v7
         with:
-          yaml-file: ${{ matrix.config }}
-          version: ${{ inputs.esphome_version }}
-          complete-manifest: 'true'
+          repository: esphome/build-action
+          ref: v7
+          path: .esphome-build-action
+      - name: Build scan-enabled ESPHome image
+        run: docker build -f scripts/firmware-builder.Dockerfile -t mmwave-firmware-builder .
+      - name: Compile and package firmware
+        id: build
+        env:
+          CONFIG: ${{ matrix.config }}
+        run: |
+          docker run --rm --workdir /github/workspace \
+            -v "$PWD:/github/workspace" -v "$HOME:$HOME" \
+            --user "$(id -u):$(id -g)" -e HOME \
+            mmwave-firmware-builder "$CONFIG" \
+            --outputs-file "$GITHUB_OUTPUT" --complete-manifest
       - uses: actions/upload-artifact@v7
         with:
           name: firmware-${{ steps.build.outputs.name }}

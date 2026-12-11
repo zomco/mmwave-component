@@ -136,6 +136,8 @@ def _install_esphome_stubs():
     comp_pkg = types.ModuleType("esphome.components")
     comp_pkg.wifi = wifi
     comp_pkg.esp32 = esp32
+    comp_pkg.logger = types.SimpleNamespace(request_log_listener=lambda: None)
+    esp32.is_idf_sdkconfig_option_enabled = lambda _name: False
 
     modules = {
         "esphome": esphome,

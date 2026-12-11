@@ -1,10 +1,10 @@
 name: Firmware release tooling checks
 on:
   pull_request:
-    paths: ['scripts/**', 'tests/test_releases.py', 'release-targets.json', 'README.md', '.github/workflows/release-checks.yml']
+    paths: ['scripts/**', 'patches/**', 'tests/test_release*.py', 'release-targets.json', 'README.md', '.github/workflows/release-checks.yml', '.github/workflows/publish.yml']
   push:
     branches: [main]
-    paths: ['scripts/**', 'tests/test_releases.py', 'release-targets.json', 'README.md', '.github/workflows/release-checks.yml']
+    paths: ['scripts/**', 'patches/**', 'tests/test_release*.py', 'release-targets.json', 'README.md', '.github/workflows/release-checks.yml', '.github/workflows/publish.yml']
 permissions:
   contents: read
 jobs:
@@ -14,3 +14,4 @@ jobs:
       - uses: actions/checkout@v7
       - run: python3 scripts/releases.py catalog
       - run: python3 -m unittest discover -s tests -p test_releases.py -v
+      - run: python3 -m unittest discover -s tests -p test_release_scan_build.py -v
