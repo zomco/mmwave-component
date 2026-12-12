@@ -69,6 +69,7 @@ jobs:
         run: |
           python3 -m unittest discover -s tests -p test_releases.py -v
           python3 -m unittest discover -s tests -p test_release_scan_build.py -v
+          python3 -m unittest discover -s tests -p test_release_scan_gate.py -v
       - id: catalog
         name: Discover Completed models
         run: echo "configs=$(python3 scripts/releases.py catalog)" >> "$GITHUB_OUTPUT"

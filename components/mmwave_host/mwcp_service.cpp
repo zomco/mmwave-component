@@ -2615,7 +2615,7 @@ bool Service::handle(uint32_t now_ms, uint32_t session, uint32_t request, uint16
               strncpy(scan_job_, jobs_[i].id, sizeof(scan_job_) - 1);
           ScanStart started = have_wifi_ ? wifi_port_.start_scan(wifi_port_.user) : ScanStart::kUnsupported;
           if (started != ScanStart::kStarted) {
-            const char *code = started == ScanStart::kUnsupported ? "UNSUPPORTED" : "RADAR_UNAVAILABLE";
+            const char *code = started == ScanStart::kUnsupported ? "UNSUPPORTED" : "BUSY";
             for (int i = 0; i < kJobCap; i++)
               if (jobs_[i].used && jobs_[i].active && strcmp(jobs_[i].id, scan_job_) == 0)
                 finish_job(&jobs_[i], now_ms, false, code);

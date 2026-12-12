@@ -55,7 +55,7 @@ PRISTINE_SHA256 = {
 # patched tree instead of failing on the second run.
 PATCHED_SHA256 = {
     f"{WIFI_DIR}/wifi_component.h": "f2621afaec6fc4cf59ca2d8e9e4f17003acf126b370e67e80b13cf3b41f0e5be",
-    f"{WIFI_DIR}/wifi_component.cpp": "98d472a47edeb87445eb1b9f312f87ce3dd2ba52166c707d41c6f7b93f11e19f",
+    f"{WIFI_DIR}/wifi_component.cpp": "6563de39cd8af938976a262276f305d893e194ae2606915c10b8a68fbb4bf4f9",
     f"{WIFI_DIR}/wifi_component_esp_idf.cpp": "8d1c926e09d1227050097099d019f88612e334c2a2c270bec1c9e8df4c6bc456",
     f"{WIFI_DIR}/wifi_component_esp8266.cpp": "5931a263f0b9603986d2745373ed34492bfbad6d9cc9e2b359df4b75540e2474",
     f"{WIFI_DIR}/wifi_component_libretiny.cpp": "fce80001fc7c9e3ab145e6d23378c8545a786835515e820b1f6e6723137a7edc",

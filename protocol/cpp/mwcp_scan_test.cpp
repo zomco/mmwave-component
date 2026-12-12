@@ -137,7 +137,8 @@ static void fake_release(void *user) {
     f->suppression_negative = true;
 }
 
-/// Mirrors WiFiComponent::scan_component_allowed_().
+/// Configured-station branch of WiFiComponent::scan_component_allowed_().
+/// The AP-only stale-state branch is compiled directly by test_release_scan_gate.py.
 static bool fake_component_allowed(void *user) {
   auto *f = static_cast<Fake *>(user);
   return !f->disabled && !f->roaming && !f->state_scanning && !f->state_connecting;
@@ -376,7 +377,7 @@ int main() {
          "the hold bound releases suppression but not ownership");
   expect(start_scan(svc, f, link, sid, req++, 62010, "22222222-2222-2222-2222-222222222222", job, sizeof(job)),
          "retry admitted as a job");
-  expect(job_state(svc, link, sid, req++, 62011, job, out, sizeof(out)) && has(out, "RADAR_UNAVAILABLE"),
+  expect(job_state(svc, link, sid, req++, 62011, job, out, sizeof(out)) && has(out, "BUSY"),
          "retry is refused while A's completion is unprocessed");
 
   set_one(f, "NEW_AP");
@@ -403,16 +404,16 @@ int main() {
   expect(start_scan(svc, f, link, sid, req++, 63000, "44444444-4444-4444-4444-444444444444", job, sizeof(job)),
          "roaming request admits a job");
   expect(job_state(svc, link, sid, req++, 63001, job, out, sizeof(out)) && has(out, "\"state\":\"failed\"") &&
-             has(out, "RADAR_UNAVAILABLE"),
-         "roaming scan fails the job as unavailable");
+             has(out, "BUSY"),
+         "roaming scan fails the job as busy");
   expect(f.start_calls == starts_before_roam, "roaming refusal happens before the driver call");
   f.roaming = false;
 
   f.scan_in_progress = true;
   expect(start_scan(svc, f, link, sid, req++, 63100, "55555555-5555-5555-5555-555555555555", job, sizeof(job)),
          "busy-radio request admits a job");
-  expect(job_state(svc, link, sid, req++, 63101, job, out, sizeof(out)) && has(out, "RADAR_UNAVAILABLE"),
-         "busy radio fails the job as unavailable");
+  expect(job_state(svc, link, sid, req++, 63101, job, out, sizeof(out)) && has(out, "BUSY"),
+         "busy radio fails the job as busy");
   expect(f.start_calls == starts_before_roam + 1, "busy radio was refused by the start call");
   expect(f.suppression == 0, "refused starts release the radio");
   f.scan_in_progress = false;
@@ -423,8 +424,8 @@ int main() {
   f.driver_refuses = true;
   expect(start_scan(svc, f, link, sid, req++, 64000, "66666666-6666-6666-6666-666666666666", job, sizeof(job)),
          "driver refusal admits a job");
-  expect(job_state(svc, link, sid, req++, 64001, job, out, sizeof(out)) && has(out, "RADAR_UNAVAILABLE") &&
-             has(out, "\"message\":\"Radar is unavailable\""),
+  expect(job_state(svc, link, sid, req++, 64001, job, out, sizeof(out)) && has(out, "BUSY") &&
+             has(out, "\"message\":\"Job resource is busy\""),
          "driver refusal fails with the structured error");
   expect(!f.coordinator.component_pending(), "driver refusal cancels the reserved ownership");
   f.driver_refuses = false;
@@ -432,7 +433,7 @@ int main() {
   f.disabled = true;
   expect(start_scan(svc, f, link, sid, req++, 64100, "77777777-7777-7777-7777-777777777777", job, sizeof(job)),
          "disabled request admits a job");
-  expect(job_state(svc, link, sid, req++, 64101, job, out, sizeof(out)) && has(out, "RADAR_UNAVAILABLE"),
+  expect(job_state(svc, link, sid, req++, 64101, job, out, sizeof(out)) && has(out, "BUSY"),
          "disabled WiFi fails the job");
   f.disabled = false;
 
@@ -461,7 +462,7 @@ int main() {
 
   expect(start_scan(svc, f, link, sid, req++, 381100, "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", job, sizeof(job)),
          "retry E admitted");
-  expect(job_state(svc, link, sid, req++, 381101, job, out, sizeof(out)) && has(out, "RADAR_UNAVAILABLE"),
+  expect(job_state(svc, link, sid, req++, 381101, job, out, sizeof(out)) && has(out, "BUSY"),
          "retry while the timed-out scan owns the radio is refused");
   set_one(f, "LATE_E_AP");
   deliver(f, 0, 1);
@@ -489,7 +490,7 @@ int main() {
          "scan F times out without a completion");
   expect(start_scan(svc, f, link, sid, req++, 397100, "dddddddd-dddd-dddd-dddd-dddddddddddd", job, sizeof(job)),
          "immediate retry admitted");
-  expect(job_state(svc, link, sid, req++, 397101, job, out, sizeof(out)) && has(out, "RADAR_UNAVAILABLE"),
+  expect(job_state(svc, link, sid, req++, 397101, job, out, sizeof(out)) && has(out, "BUSY"),
          "immediate retry is refused");
   poll_service(svc, f, 442001);
   expect(f.suppression == 0 && f.coordinator.component_pending(),
@@ -497,7 +498,7 @@ int main() {
   sid = rehello(svc, link, 442002, 4);
   expect(start_scan(svc, f, link, sid, req++, 442002, "eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee", job, sizeof(job)),
          "retry past the hold bound admitted as a job");
-  expect(job_state(svc, link, sid, req++, 442003, job, out, sizeof(out)) && has(out, "RADAR_UNAVAILABLE"),
+  expect(job_state(svc, link, sid, req++, 442003, job, out, sizeof(out)) && has(out, "BUSY"),
          "the gate refuses the retry until F's event is processed");
   set_one(f, "ULTRA_LATE_AP");
   deliver(f, 0, 1);
@@ -744,7 +745,7 @@ int main() {
   expect(start_scan(svc4, bg, link4, sid4, req++, 1010, "16161616-1616-1616-1616-161616161616", job, sizeof(job)),
          "component B job admitted while A is in flight");
   expect(job_state(svc4, link4, sid4, req++, 1011, job, out, sizeof(out)) && has(out, "\"state\":\"failed\"") &&
-             has(out, "RADAR_UNAVAILABLE"),
+             has(out, "BUSY"),
          "B is refused while the timed-out background scan still owns the radio");
   expect(bg.copies == 0 && bg.coordinator.in_flight(), "B did not acquire A's ownership");
 

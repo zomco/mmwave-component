@@ -223,7 +223,9 @@ int ScanOwner::poll(uint32_t now_ms, WifiAp *out, int cap, bool *truncated) {
 void ScanOwner::tick(uint32_t now_ms) {
   if (phase_ != WAIT)
     return;
-  if (now_ms - start_ms_ < kHoldBoundMs)
+  // loop() may have captured now_ms before dispatch started this scan with a
+  // newer millis(). A slightly older sample must not wrap into a huge age.
+  if (static_cast<int32_t>(now_ms - start_ms_) < static_cast<int32_t>(kHoldBoundMs))
     return;
   // The dependency did not report our completion within the bound. Stop
   // counting this request as waiting and release the suppression hold, but do

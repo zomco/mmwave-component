@@ -207,6 +207,29 @@ int main() {
   expect(roaming.coordinator.take_completion(&generation) == esphome::wifi::ScanOwner::kComponent,
          "the recovered scan reports as component");
 
+  // The host captures loop time before request dispatch. The scan starts on a
+  // fresh millis() inside dispatch, then tick receives that older loop time.
+  Current clock_skew;
+  mwcp_host::ScanOwner skew_owner;
+  skew_owner.configure(mwcp_host::ScanPlatform{current_platform_start, [](void *) {}, &clock_skew});
+  set_ap(clock_skew.radio, "CLOCK_AP");
+  expect(skew_owner.start(1001) == mwcp_host::ScanStart::kStarted, "clock-skew scan starts");
+  skew_owner.tick(1000);
+  expect(skew_owner.poll(1000, out, 2, &truncated) == -1,
+         "older loop timestamp does not immediately expire a newly started scan");
+  driver_complete(clock_skew.radio);
+  clock_skew.coordinator.take_completion(&generation);
+  skew_owner.on_completion(generation, 0, 1, radio_copy, &clock_skew.radio);
+  expect(skew_owner.poll(1010, out, 2, &truncated) == 1, "scan completes after older loop timestamp");
+  Current wrap;
+  mwcp_host::ScanOwner wrap_owner;
+  wrap_owner.configure(mwcp_host::ScanPlatform{current_platform_start, [](void *) {}, &wrap});
+  expect(wrap_owner.start(0xfffffff0u) == mwcp_host::ScanStart::kStarted, "rollover scan starts");
+  wrap_owner.tick(0x10u);
+  expect(wrap_owner.poll(0x10u, out, 2, &truncated) == -1, "millis rollover remains pending");
+  wrap_owner.tick(0x10000u);
+  expect(wrap_owner.poll(0x10000u, out, 2, &truncated) == -2, "real hold deadline still expires");
+
   if (g_failed) {
     std::fprintf(stderr, "mwcp scan lifecycle test failed %d\n", g_failed);
     return 1;

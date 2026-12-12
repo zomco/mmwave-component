@@ -61,9 +61,9 @@ index f290832..a80d91d 100644
 +  // or roam, and an association attempt must finish first. No station
 +  // connection is required, so a never-provisioned device can list networks
 +  // for first-time provisioning, and AP fallback or cooldown states do not
-+  // block a user-requested scan. The coordinator's gate is authoritative for
-+  // scans still outstanding even after the public state has moved on.
-+  return !component->is_disabled() && component->state_ != WIFI_COMPONENT_STATE_STA_SCANNING &&
++  // block a user-requested scan. AP-only scans leave STA_SCANNING stale
++  // because has_sta() gates loop(); the coordinator still guards in-flight scans.
++  return !component->is_disabled() && (!component->has_sta() || component->state_ != WIFI_COMPONENT_STATE_STA_SCANNING) &&
 +         component->state_ != WIFI_COMPONENT_STATE_STA_CONNECTING && !component->is_roaming();
 +}
 +

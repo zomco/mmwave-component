@@ -20,8 +20,9 @@ patch to the GitHub runner alone does not patch a build-action container.
 The output names and complete manifests still come from the upstream packager.
 
 Local builds must also use the patched dependency. The workspace LAN and
-devcontainer dashboards already build this image via
-`deploy/lan/esphome.Dockerfile`. For an isolated command-line environment use:
+devcontainer Dockerfile applies the patch via `deploy/lan/esphome.Dockerfile`;
+an already running image must be rebuilt to pick up a patch revision.
+For an isolated command-line environment use:
 
 ```sh
 python scripts/build_host_profile.py --mode patched --venv .venv-host --yaml tests/r60abd1-esp32c3-host.yaml
@@ -33,3 +34,19 @@ returning cached results from unrelated background scans. An existing device
 needs a newly compiled, patched firmware upload; updating the website alone
 cannot enable scanning. Rebuilding/redeploying dashboards and uploading
 firmware require the appropriate separate authorization.
+
+The scan path is shared by every target in `release-targets.json`; there is no
+model-specific scan implementation to copy. The current patch allows an
+AP-only device's completed bootstrap scan to be followed by a user scan even
+when its public state still says `STA_SCANNING`. The ownership coordinator
+continues to reject genuinely outstanding scans. A stale main-loop timestamp
+also cannot immediately expire a newly started scan. Release checks run
+`tests/test_release_scan_gate.py` against the actual patch gate and production
+scan lifecycle, including the clock-order and rollover cases.
+
+Old patched Python environments are rejected by the new post-image hashes.
+Use a fresh isolated environment rather than bypassing the hash checks. A
+source-generation matrix confirms the scan defines for each profile; it does
+not replace per-target firmware compilation or hardware evidence. Published
+firmware retains its original capabilities until a new release is built and
+uploaded.
