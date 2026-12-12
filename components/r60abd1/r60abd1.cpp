@@ -45,6 +45,10 @@ void R60ABD1Component::loop() {
 
 void R60ABD1Component::dump_config() {
   ESP_LOGCONFIG(TAG, "R60ABD1:");
+  ESP_LOGCONFIG(TAG, "  Initialized: %s", initialized_ ? "YES" : "NO");
+  ESP_LOGCONFIG(TAG, "  UART received: %u bytes, valid frames: %u, parse errors: %u",
+                (unsigned) probe_stats_.uart_bytes, (unsigned) probe_stats_.valid_frames,
+                (unsigned) probe_stats_.parse_errors);
   ESP_LOGCONFIG(TAG, "  Radar pos:   X=%.1f cm  Y=%.1f cm  Z=%.1f cm", cal_.radar_x, cal_.radar_y, cal_.radar_z);
   ESP_LOGCONFIG(TAG, "  Orientation: Yaw=%.1f°  Pitch=%.1f°  Roll=%.1f°", cal_.yaw, cal_.pitch, cal_.roll);
   ESP_LOGCONFIG(TAG, "  Polygon pts: %u", (unsigned) cal_.polygon.size());

@@ -39,6 +39,7 @@ CONF_AREA_1_OCCUPIED = "area_1_occupied"
 CONF_AREA_2_OCCUPIED = "area_2_occupied"
 CONF_MOVING_TARGET = "moving_target"
 CONF_MICRO_TARGET = "micro_target"
+CONF_RX_PROBE = "rx_probe"
 
 # 安装校准参数（房间坐标系）
 CONF_RADAR_X = "radar_x"
@@ -67,6 +68,7 @@ _ROOM_SENSOR_SCHEMA = sensor.sensor_schema(
 CONFIG_SCHEMA = cv.Schema(
     {
         cv.GenerateID(): cv.declare_id(LD2411SComponent),
+        cv.Optional(CONF_RX_PROBE, default=False): cv.boolean,
         # ── 安装校准 ────────────────────────────────────────────────────
         cv.Optional(CONF_RADAR_X, default=0.0): cv.float_,
         cv.Optional(CONF_RADAR_Y, default=0.0): cv.float_,
@@ -111,6 +113,8 @@ async def to_code(config):
     # Header-only adapter. The sibling directory exists even when the
     # components filter does not copy mmwave_host.
     cg.add_cxx_build_flag("-I" + (Path(__file__).resolve().parents[1] / "mmwave_host").as_posix())
+    if config[CONF_RX_PROBE]:
+        cg.add_define("LD2411S_RX_PROBE")
     var = cg.new_Pvariable(config[CONF_ID])
     await cg.register_component(var, config)
     await uart.register_uart_device(var, config)

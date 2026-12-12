@@ -13,6 +13,9 @@
 #include <stdlib.h>
 #include <string.h>
 
+extern "C" int mwcp_rd03e_probe_json(char *out, size_t cap) __attribute__((weak));
+extern "C" int mwcp_ld2411s_probe_json(char *out, size_t cap) __attribute__((weak));
+
 namespace mwcp_host {
 namespace {
 
@@ -2357,6 +2360,18 @@ bool Service::handle(uint32_t now_ms, uint32_t session, uint32_t request, uint16
                        static_cast<unsigned long>(radar_->frames), static_cast<unsigned long>(radar_->errors),
                        static_cast<unsigned long>(telemetry_coalesced_), static_cast<unsigned long>(logs_dropped_),
                        static_cast<unsigned long>(tx_overflow_));
+    }
+    if (wrote > 0 && mwcp_rd03e_probe_json != nullptr) {
+      char probe[192];
+      const int n = mwcp_rd03e_probe_json(probe, sizeof(probe));
+      if (n > 0 && static_cast<size_t>(n) < sizeof(probe))
+        wrote = mwcp_append_probe(out, wrote, cap, probe);
+    }
+    if (wrote > 0 && mwcp_ld2411s_probe_json != nullptr) {
+      char probe[192];
+      const int n = mwcp_ld2411s_probe_json(probe, sizeof(probe));
+      if (n > 0 && static_cast<size_t>(n) < sizeof(probe))
+        wrote = mwcp_append_probe(out, wrote, cap, probe);
     }
   } else if (code == 0x0021 || code == 0x0022) {
     const char *vs = nullptr;

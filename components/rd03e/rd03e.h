@@ -75,6 +75,19 @@ static constexpr uint16_t CMD_FILTER_CFG = 0x0071;
 static constexpr uint16_t CMD_CALIB_CFG = 0x0072;
 static constexpr uint16_t CMD_READ_PARAMS = 0x0073;
 
+struct LinkProbe {
+  bool enabled;
+  uint32_t uart_bytes;
+  uint32_t last_byte_ms;
+  uint32_t valid_frames;
+  uint32_t reject_tail;
+  uint32_t reject_status;
+  uint32_t reject_range;
+  int observer_bound;
+  uint32_t gated;
+  uint32_t emitted;
+};
+
 // ─── 组件类 ──────────────────────────────────────────────────────────────────
 
 class RD03EComponent : public Component, public uart::UARTDevice, public esphome::mmwave_host::MwcpRadar {
@@ -91,9 +104,16 @@ class RD03EComponent : public Component, public uart::UARTDevice, public esphome
   }
   void mwcp_set_applying(bool applying) override { mwcp_applying_ = applying; }
   void emit_mwcp_(const mwcp_host::MwcpSample &sample) {
-    if (mwcp_observer_ != nullptr && !mwcp_applying_)
+    if (mwcp_observer_ != nullptr && !mwcp_applying_) {
+      if (link_probe_enabled_) probe_emitted_++;
       mwcp_observer_(sample, mwcp_user_);
+      return;
+    }
+    if (link_probe_enabled_ && mwcp_observer_ != nullptr && mwcp_applying_) probe_gated_++;
   }
+  void set_link_probe(bool on);
+  LinkProbe link_probe() const;
+  int write_link_probe(char *out, size_t cap) const;
   mwcp_host::MwcpObserver mwcp_observer_{nullptr};
   void *mwcp_user_{nullptr};
   bool mwcp_applying_{false};
@@ -201,6 +221,16 @@ class RD03EComponent : public Component, public uart::UARTDevice, public esphome
   sensor::Sensor *room_y_ = nullptr;
   sensor::Sensor *room_z_ = nullptr;
   binary_sensor::BinarySensor *in_boundary_sensor_ = nullptr;
+
+  bool link_probe_enabled_{false};
+  uint32_t probe_uart_bytes_{0};
+  uint32_t probe_last_byte_ms_{0};
+  uint32_t probe_valid_frames_{0};
+  uint32_t probe_reject_tail_{0};
+  uint32_t probe_reject_status_{0};
+  uint32_t probe_reject_range_{0};
+  uint32_t probe_gated_{0};
+  uint32_t probe_emitted_{0};
 };
 
 }  // namespace rd03e

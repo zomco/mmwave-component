@@ -531,5 +531,23 @@ bool commit_area_view(char *published, size_t published_cap, char *global_value,
 bool publish_area_source(char *published, size_t published_cap, char *global_value, size_t global_cap, bool durable,
                          const char *committed, const char *existing_global);
 
+// Insert a probe object before the final "}}" of a STATUS_GET body. A missing
+// or empty fragment leaves the existing JSON unchanged.
+inline int mwcp_append_probe(char *out, int wrote, size_t cap, const char *probe) {
+  if (out == nullptr || probe == nullptr || probe[0] == 0 || wrote < 2) return wrote;
+  size_t extra = 0;
+  while (probe[extra] != 0) extra++;
+  if (static_cast<size_t>(wrote) + 1 + extra >= cap) return wrote;
+  if (out[wrote - 1] != '}' || out[wrote - 2] != '}') return wrote;
+  const size_t shift = 1 + extra;
+  for (int i = 2; i >= 0; --i) {
+    out[static_cast<size_t>(wrote - 2) + shift + static_cast<size_t>(i)] =
+        out[static_cast<size_t>(wrote - 2) + static_cast<size_t>(i)];
+  }
+  out[wrote - 2] = ',';
+  for (size_t i = 0; i < extra; ++i) out[static_cast<size_t>(wrote - 1) + i] = probe[i];
+  return wrote + static_cast<int>(shift);
+}
+
 }  // namespace mwcp_host
 #endif

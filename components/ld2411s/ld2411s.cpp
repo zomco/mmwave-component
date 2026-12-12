@@ -1,5 +1,8 @@
 #include "ld2411s.h"
 #include "esphome/core/log.h"
+#if defined(LD2411S_RX_PROBE)
+#include <cstdio>
+#endif
 
 namespace esphome {
 namespace ld2411s {
@@ -46,6 +49,9 @@ void LD2411SComponent::loop() {
   while (this->available()) {
     uint8_t byte;
     this->read_byte(&byte);
+#if defined(LD2411S_RX_PROBE)
+    this->probe_rx_bytes_++;
+#endif
 
     if (now < this->mock_active_until_)
       continue;
@@ -65,6 +71,9 @@ void LD2411SComponent::loop() {
         if (this->rx_buffer_[5] == 0x55 && this->rx_buffer_[6] == 0x55) {
           this->process_packet_();
         } else {
+#if defined(LD2411S_RX_PROBE)
+          this->probe_rejected_++;
+#endif
           ESP_LOGW(TAG, "Invalid packet tail");
         }
         this->rx_buffer_.clear();
@@ -75,6 +84,9 @@ void LD2411SComponent::loop() {
 }
 
 void LD2411SComponent::process_packet_() {
+#if defined(LD2411S_RX_PROBE)
+  this->probe_accepted_++;
+#endif
   this->last_rx_ms_ = millis();
 
   uint8_t type = this->rx_buffer_[2];
@@ -210,3 +222,27 @@ void esphome::ld2411s::LD2411SComponent::inject_mock_data(std::string data) {
     }
   }
 }
+
+#if defined(LD2411S_RX_PROBE)
+namespace esphome {
+namespace ld2411s {
+LD2411SComponent *LD2411SComponent::probe_instance_ = nullptr;
+}  // namespace ld2411s
+}  // namespace esphome
+
+extern "C" int mwcp_ld2411s_probe_json(char *out, size_t cap) {
+  esphome::ld2411s::LD2411SComponent *self = esphome::ld2411s::LD2411SComponent::probe_instance_;
+  if (self == nullptr || out == nullptr || cap < 8)
+    return 0;
+  const int wrote = std::snprintf(
+      out, cap,
+      "\"radar_probe\":{\"uart_bytes\":%lu,\"valid_frames\":%lu,\"reject_tail\":%lu,"
+      "\"observer_bound\":%lu,\"emitted\":%lu}",
+      static_cast<unsigned long>(self->probe_rx_bytes()), static_cast<unsigned long>(self->probe_accepted()),
+      static_cast<unsigned long>(self->probe_rejected()), self->probe_observer_bound() ? 1UL : 0UL,
+      static_cast<unsigned long>(self->probe_emits()));
+  if (wrote < 0 || static_cast<size_t>(wrote) >= cap)
+    return 0;
+  return wrote;
+}
+#endif

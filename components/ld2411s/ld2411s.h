@@ -33,8 +33,12 @@ class LD2411SComponent : public Component, public uart::UARTDevice, public espho
   }
   void mwcp_set_applying(bool applying) override { mwcp_applying_ = applying; }
   void emit_mwcp_(const mwcp_host::MwcpSample &sample) {
-    if (mwcp_observer_ != nullptr && !mwcp_applying_)
+    if (mwcp_observer_ != nullptr && !mwcp_applying_) {
+#if defined(LD2411S_RX_PROBE)
+      probe_emits_++;
+#endif
       mwcp_observer_(sample, mwcp_user_);
+    }
   }
   mwcp_host::MwcpObserver mwcp_observer_{nullptr};
   void *mwcp_user_{nullptr};
@@ -48,6 +52,15 @@ class LD2411SComponent : public Component, public uart::UARTDevice, public espho
   void set_moving_target_sensor(binary_sensor::BinarySensor *sensor) { this->moving_target_sensor_ = sensor; }
   void set_micro_target_sensor(binary_sensor::BinarySensor *sensor) { this->micro_target_sensor_ = sensor; }
   void inject_mock_data(std::string data);
+#if defined(LD2411S_RX_PROBE)
+  LD2411SComponent() { probe_instance_ = this; }
+  uint32_t probe_rx_bytes() const { return probe_rx_bytes_; }
+  uint32_t probe_accepted() const { return probe_accepted_; }
+  uint32_t probe_rejected() const { return probe_rejected_; }
+  uint32_t probe_emits() const { return probe_emits_; }
+  bool probe_observer_bound() const { return mwcp_observer_ != nullptr; }
+  static LD2411SComponent *probe_instance_;
+#endif
 
   // ── 安装校准参数 ────────────────────────────────────────────────────────
   /// 设置雷达在房间中的 X 坐标（cm）
@@ -109,6 +122,12 @@ class LD2411SComponent : public Component, public uart::UARTDevice, public espho
   uint32_t last_rx_ms_{0};
   uint32_t last_publish_ms_{0};
   uint32_t mock_active_until_{0};
+#if defined(LD2411S_RX_PROBE)
+  uint32_t probe_rx_bytes_{0};
+  uint32_t probe_accepted_{0};
+  uint32_t probe_rejected_{0};
+  uint32_t probe_emits_{0};
+#endif
 };
 
 }  // namespace ld2411s

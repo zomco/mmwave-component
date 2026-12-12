@@ -1,0 +1,52 @@
+substitutions:
+  name: rd03e
+  friendly_name: "RD03E Radar"
+
+esphome:
+  name: "${name}"
+  friendly_name: "${friendly_name}"
+  name_add_mac_suffix: true
+  platformio_options:
+    build_flags:
+      - -DRD03E_LINK_PROBE=1
+
+esp32:
+  board: esp32-c3-devkitm-1
+  framework:
+    type: esp-idf
+    sdkconfig_options:
+      CONFIG_ESP_CONSOLE_NONE: y
+      CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG: n
+      CONFIG_ESP_MAIN_TASK_STACK_SIZE: "8192"
+
+external_components:
+  - source:
+      type: local
+      path: ../components
+    components: [rd03e, mmwave_host]
+
+logger:
+  baud_rate: 0
+  hardware_uart: UART0
+  level: INFO
+
+api:
+
+ota:
+  platform: esphome
+
+wifi:
+  ap:
+    ssid: "${friendly_name} Fallback"
+
+captive_portal:
+
+packages:
+  radar: !include common/rd03e.yaml
+
+mmwave_host:
+  id: host_link
+  radar_id: radar
+  release_channel: development
+  build_profile: rd03e-probe
+  firmware_version: dev

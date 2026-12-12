@@ -6,6 +6,61 @@ namespace esphome {
 namespace rd03e {
 
 static const char *const TAG = "rd03e";
+RD03EComponent *probe_owner = nullptr;
+
+void RD03EComponent::set_link_probe(bool on) {
+  link_probe_enabled_ = on;
+  if (on) {
+    probe_owner = this;
+  } else if (probe_owner == this) {
+    probe_owner = nullptr;
+  }
+}
+
+LinkProbe RD03EComponent::link_probe() const {
+  LinkProbe probe;
+  probe.enabled = link_probe_enabled_;
+  probe.uart_bytes = probe_uart_bytes_;
+  probe.last_byte_ms = probe_last_byte_ms_;
+  probe.valid_frames = probe_valid_frames_;
+  probe.reject_tail = probe_reject_tail_;
+  probe.reject_status = probe_reject_status_;
+  probe.reject_range = probe_reject_range_;
+  probe.observer_bound = mwcp_observer_ != nullptr ? 1 : 0;
+  probe.gated = probe_gated_;
+  probe.emitted = probe_emitted_;
+  return probe;
+}
+
+int RD03EComponent::write_link_probe(char *out, size_t cap) const {
+  if (!link_probe_enabled_ || out == nullptr || cap == 0) return 0;
+  const LinkProbe probe = link_probe();
+  const int wrote = snprintf(
+      out, cap,
+      "\"radar_probe\":{\"uart_bytes\":%lu,\"last_byte_ms\":%lu,\"valid_frames\":%lu,"
+      "\"reject_tail\":%lu,\"reject_status\":%lu,\"reject_range\":%lu,"
+      "\"observer_bound\":%d,\"gated\":%lu,\"emitted\":%lu}",
+      static_cast<unsigned long>(probe.uart_bytes), static_cast<unsigned long>(probe.last_byte_ms),
+      static_cast<unsigned long>(probe.valid_frames), static_cast<unsigned long>(probe.reject_tail),
+      static_cast<unsigned long>(probe.reject_status), static_cast<unsigned long>(probe.reject_range),
+      probe.observer_bound, static_cast<unsigned long>(probe.gated), static_cast<unsigned long>(probe.emitted));
+  if (wrote < 0 || static_cast<size_t>(wrote) >= cap) {
+    out[0] = 0;
+    return 0;
+  }
+  return wrote;
+}
+
+}  // namespace rd03e
+}  // namespace esphome
+
+extern "C" int mwcp_rd03e_probe_json(char *out, size_t cap) {
+  if (esphome::rd03e::probe_owner == nullptr) return 0;
+  return esphome::rd03e::probe_owner->write_link_probe(out, cap);
+}
+
+namespace esphome {
+namespace rd03e {
 
 // ═══════════════════════════════════════════════════════════════════════════
 // 生命周期
@@ -13,6 +68,9 @@ static const char *const TAG = "rd03e";
 
 void RD03EComponent::setup() {
   ESP_LOGCONFIG(TAG, "RD03E setup...");
+#ifdef RD03E_LINK_PROBE
+  set_link_probe(true);
+#endif
   // RD03E 上电后立即开始输出数据帧，无需初始化握手
 }
 
@@ -172,6 +230,10 @@ void RD03EComponent::send_distance_config(uint32_t max_motion, uint32_t min_moti
 // ═══════════════════════════════════════════════════════════════════════════
 
 void RD03EComponent::process_byte_(uint8_t byte) {
+  if (link_probe_enabled_) {
+    probe_uart_bytes_++;
+    probe_last_byte_ms_ = millis();
+  }
   // ── 数据帧解析: AA AA [status] [dist_L] [dist_H] 55 55 ─────────────────
   switch (data_state_) {
     case DataState::IDLE:
@@ -207,6 +269,7 @@ void RD03EComponent::process_byte_(uint8_t byte) {
       if (byte == DATA_TAIL) {
         data_state_ = DataState::TAIL2;
       } else {
+        if (link_probe_enabled_) probe_reject_tail_++;
         data_state_ = DataState::IDLE;
       }
       break;
@@ -215,6 +278,7 @@ void RD03EComponent::process_byte_(uint8_t byte) {
       if (byte == DATA_TAIL) {
         handle_data_frame_();
       } else {
+        if (link_probe_enabled_) probe_reject_tail_++;
         ESP_LOGW(TAG, "Data frame: bad tail2: 0x%02X", byte);
       }
       data_state_ = DataState::IDLE;
@@ -299,13 +363,16 @@ void RD03EComponent::handle_data_frame_() {
 
   // 范围检查
   if (status > 0x02) {
+    if (link_probe_enabled_) probe_reject_status_++;
     ESP_LOGW(TAG, "Unknown target status: 0x%02X", status);
     return;
   }
   if (status != 0x00 && distance_cm > 800) {
+    if (link_probe_enabled_) probe_reject_range_++;
     ESP_LOGW(TAG, "Distance out of range: %u cm", distance_cm);
     return;
   }
+  if (link_probe_enabled_) probe_valid_frames_++;
 
   const uint32_t now_ms = millis();
   {
