@@ -315,14 +315,14 @@ int main() {
          "JOB_GET matches the succeeded event");
   pair(event, response);
 
-  // Start refusal: the job is admitted and then failed with RADAR_UNAVAILABLE.
+  // Scan ownership refusal: the job is admitted and then failed with BUSY.
   wifi.start_result = mwcp_host::ScanStart::kBusy;
   expect(start_scan(svc, link, 3000, sid, req++, "22222222-2222-2222-2222-222222222222", job, sizeof(job)),
          "refused scan admitted");
   expect(job_get(svc, link, 3100, sid, req++, job, &response) && has(response.json, "\"state\":\"failed\"") &&
-             has(response.json, "\"code\":\"RADAR_UNAVAILABLE\"") &&
-             has(response.json, "\"message\":\"Radar is unavailable\"") && has(response.json, "\"result\":null"),
-         "start refusal reports RADAR_UNAVAILABLE in JOB_GET");
+             has(response.json, "\"code\":\"BUSY\"") &&
+             has(response.json, "\"message\":\"Job resource is busy\"") && has(response.json, "\"result\":null"),
+         "start refusal reports BUSY in JOB_GET");
 
   // Unsupported start: this build cannot own scans; say so instead of guessing.
   wifi.start_result = mwcp_host::ScanStart::kUnsupported;
@@ -422,7 +422,7 @@ int main() {
   expect(!capture_event(svc, link, 400100, job, "failed", &event), "the throttled terminal event is not delivered");
   expect(svc.unsent_events() > dropped_before, "the throttled terminal event was dropped, not queued");
   expect(job_get(svc, link, 400110, sid, req++, job, &response) && has(response.json, "\"state\":\"failed\"") &&
-             has(response.json, "\"code\":\"RADAR_UNAVAILABLE\""),
+             has(response.json, "\"code\":\"BUSY\""),
          "JOB_GET recovers the rate-limited terminal state");
   wifi.start_result = mwcp_host::ScanStart::kStarted;
 
