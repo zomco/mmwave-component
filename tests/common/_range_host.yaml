@@ -1,0 +1,37 @@
+# Bind HA numbers to the same durable host transaction used by USB.
+# Boot globals are migration sources only. Host setup runs at -200, after
+# the model's -100 boot actions and all bindings below.
+esphome:
+  on_boot:
+    priority: -100
+    then:
+      - lambda: |-
+          id(host_link).bind_number("install.x_cm", id(num_radar_x), &id(g_radar_x));
+          id(host_link).bind_number("install.y_cm", id(num_radar_y), &id(g_radar_y));
+          id(host_link).bind_number("install.z_cm", id(num_radar_z), &id(g_radar_z));
+          id(host_link).bind_number("install.yaw_deg", id(num_yaw), &id(g_yaw));
+          id(host_link).bind_number("install.pitch_deg", id(num_pitch), &id(g_pitch));
+          id(host_link).bind_number("install.roll_deg", id(num_roll), &id(g_roll));
+          id(host_link).bind_number("range.min_cm", id(num_distance_min), &id(g_distance_min));
+          id(host_link).bind_number("range.max_cm", id(num_distance_max), &id(g_distance_max));
+          id(host_link).bind_number("areas.split_cm", id(num_area_split), &id(g_area_split));
+          id(host_link).bind_number("areas.confirm_s", id(num_area_confirm), &id(g_area_confirm));
+          id(host_link).bind_number("areas.clear_s", id(num_area_clear), &id(g_area_clear));
+          id(host_link).bind_number("areas.pass_speed_cm_s", id(num_area_pass_speed), &id(g_area_pass_speed));
+
+# The mapping form replaces the legacy action list during package merge;
+# a second list would append and run the old setters after a failed commit.
+# Other consumers of _areas_1d.yaml retain their existing direct setters.
+number:
+  - id: !extend num_area_split
+    set_action:
+      lambda: id(host_link).submit_number("areas.split_cm", x);
+  - id: !extend num_area_confirm
+    set_action:
+      lambda: id(host_link).submit_number("areas.confirm_s", x);
+  - id: !extend num_area_clear
+    set_action:
+      lambda: id(host_link).submit_number("areas.clear_s", x);
+  - id: !extend num_area_pass_speed
+    set_action:
+      lambda: id(host_link).submit_number("areas.pass_speed_cm_s", x);

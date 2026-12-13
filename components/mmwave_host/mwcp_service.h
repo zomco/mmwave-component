@@ -32,6 +32,7 @@ static const uint32_t MWCP_CAP_AREAS = 1u << 10;
 static const uint32_t MWCP_CAP_INSTALL = 1u << 11;
 static const uint32_t MWCP_CAP_BOUNDARY = 1u << 12;
 static const uint32_t MWCP_CAP_RESET = 1u << 13;
+static const uint32_t MWCP_CAP_RANGE_CONFIG = 1u << 14;
 // Every capability the historical R60 catalog marks supported. Speed stays off.
 static const uint32_t MWCP_CAP_R60 = MWCP_CAP_PRESENCE | MWCP_CAP_DISTANCE | MWCP_CAP_XY | MWCP_CAP_Z |
                                      MWCP_CAP_MOTION | MWCP_CAP_BODY | MWCP_CAP_BREATH | MWCP_CAP_HEART |
@@ -291,6 +292,16 @@ struct Identity {
   const char *wifi_band = nullptr;
 };
 
+// Range-only host settings. Distances are radial, never measured XY.
+struct RangeConfig {
+  float min = 0;
+  float max = 0;  // 0 disables the upper gate, matching the model transforms.
+  float split_cm = 150;
+  float confirm_s = 0.4f;
+  float clear_s = 2;
+  float pass_speed_cm_s = 80;
+};
+
 struct LegacyInstall {
   float x;
   float y;
@@ -304,6 +315,7 @@ struct LegacyInstall {
   // Restored area globals. Null or empty means that slot had no area.
   // Parsed only when no durable host record exists; never written back here.
   const char *area_text[3]{};
+  RangeConfig range{};
 };
 
 class Service {
@@ -326,6 +338,7 @@ class Service {
   const char *revision() const { return revision_; }
   const char *storage_state() const { return storage_; }
   bool has_durable() const { return durable_; }
+  bool configuration_ready() const { return !(id_.features & MWCP_CAP_RANGE_CONFIG) || range_loaded_; }
   int record_count() const;
   bool restart_pending() const { return restart_pending_; }
   void ack_restart() { restart_pending_ = false; }
@@ -338,6 +351,8 @@ class Service {
   bool commit_polygon_text(const char *text, uint32_t now_ms, char *published, size_t cap);
   void export_install(float *x, float *y, float *z, float *yaw, float *pitch, float *roll) const;
   bool apply_ha_number(const char *key, float value, uint32_t now_ms);
+  bool export_number(const char *key, float *value) const;
+  const RangeConfig &range_config() const { return range_; }
   bool apply_ha_changes(const char *changes, uint32_t now_ms);
   void set_publish_hook(void (*fn)(void *user), void *user) {
     publish_hook_ = fn;
@@ -484,6 +499,8 @@ class Service {
   uint8_t boundary_n_ = 0;
   Point boundary_[64]{};
   Area areas_[3]{};
+  RangeConfig range_{};
+  bool range_loaded_ = false;
   StoragePort storage_port_{};
   bool have_storage_ = false;
   bool durable_ = false;

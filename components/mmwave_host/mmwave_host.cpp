@@ -309,7 +309,9 @@ void MwcpHost::setup() {
   if (radar_ != nullptr) {
     id.configured_model = radar_->mwcp_configured_model();
     id.dimension = radar_->mwcp_dimension();
-    id.cap_revision = radar_->mwcp_is_r60() ? "r60-cap-1" : "mwcp-cap-2";
+    id.cap_revision = radar_->mwcp_is_r60()                                          ? "r60-cap-1"
+                      : (radar_->mwcp_features() & mwcp_host::MWCP_CAP_RANGE_CONFIG) ? "mwcp-cap-3"
+                                                                                     : "mwcp-cap-2";
     id.max_targets = radar_->mwcp_max_targets();
     id.features = radar_->mwcp_features();
   } else {
@@ -383,9 +385,9 @@ void MwcpHost::setup() {
   // -100 and has already restored install, the outer boundary and the host
   // area bindings. This component is -200, so storage did not exist during
   // that trigger. Migrate once from the complete restored source, and only
-  // when those bindings exist. 1D firmware never binds them.
+  // when those bindings exist. Range-only cores bind their numeric controls.
   const bool host_areas_bound = area_global_[0] != nullptr || area_global_[1] != nullptr || area_global_[2] != nullptr;
-  if (host_areas_bound)
+  if (host_areas_bound || number_count_ > 0)
     finish_boot_config();
   else if (service_.has_durable())
     apply_to_radar();
@@ -489,6 +491,8 @@ void MwcpHost::apply_to_radar() {
   radar_->mwcp_set_applying(true);
   if (pose)
     radar_->mwcp_apply_install(x, y, z, yaw, pitch, roll);
+  if (feat & mwcp_host::MWCP_CAP_RANGE_CONFIG)
+    radar_->mwcp_apply_range(service_.range_config());
   if (boundary) {
     radar_->mwcp_clear_boundary();
     int16_t xy[128];
@@ -513,6 +517,7 @@ void MwcpHost::apply_to_radar() {
     }
   }
   radar_->mwcp_set_applying(false);
+  publish_numbers_to_ha();
   publish_areas_to_ha();
   publish_polygon_to_ha();
 }
@@ -539,6 +544,22 @@ void MwcpHost::finish_boot_config() {
   mwcp_host::LegacyInstall legacy{};
   const mwcp_host::LegacyInstall *staged = nullptr;
   if (radar_ != nullptr && radar_->mwcp_export_legacy(&legacy)) {
+    // Bindings are installed after restoring globals and before host setup.
+    // Only bootstrap from these once; durable host state wins on later boots.
+    for (uint8_t i = 0; i < number_count_; i++) {
+      const auto &binding = numbers_[i];
+      if (!binding.global)
+        continue;
+      const float value = *binding.global;
+      if (strcmp(binding.key, "areas.split_cm") == 0)
+        legacy.range.split_cm = value;
+      if (strcmp(binding.key, "areas.confirm_s") == 0)
+        legacy.range.confirm_s = value;
+      if (strcmp(binding.key, "areas.clear_s") == 0)
+        legacy.range.clear_s = value;
+      if (strcmp(binding.key, "areas.pass_speed_cm_s") == 0)
+        legacy.range.pass_speed_cm_s = value;
+    }
     for (int i = 0; i < 3; i++)
       legacy.area_text[i] = area_global_[i] != nullptr ? area_global_[i]->c_str() : nullptr;
     staged = &legacy;
@@ -602,10 +623,32 @@ bool MwcpHost::submit_polygon(const char *text) {
 }
 
 bool MwcpHost::submit_number(const char *key, float value) {
-  if (!service_.apply_ha_number(key, value, millis()))
+  if (!service_.has_durable() || !service_.apply_ha_number(key, value, millis())) {
+    publish_numbers_to_ha();
     return false;
+  }
   apply_to_radar();
   return true;
+}
+
+void MwcpHost::bind_number(const char *key, number::Number *entity, float *global) {
+  if (number_count_ < 12)
+    numbers_[number_count_++] = {key, entity, global};
+}
+
+void MwcpHost::publish_numbers_to_ha() {
+  if (!service_.has_durable() || !service_.configuration_ready())
+    return;
+  for (uint8_t i = 0; i < number_count_; i++) {
+    auto &binding = numbers_[i];
+    float value = 0;
+    if (!service_.export_number(binding.key, &value))
+      continue;
+    if (binding.global)
+      *binding.global = value;
+    if (binding.entity)
+      binding.entity->publish_state(value);
+  }
 }
 
 void MwcpHost::loop() {

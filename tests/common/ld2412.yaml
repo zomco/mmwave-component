@@ -13,6 +13,7 @@
 packages:
   device: !include _device.yaml
   areas: !include _areas_1d.yaml
+  host_config: !include _range_host.yaml
 
 esphome:
   on_boot:
@@ -179,9 +180,7 @@ number:
     lambda: "return id(g_distance_min);"
     set_action:
       - lambda: |-
-          id(g_distance_min) = x;
-          id(radar).set_distance_min(x);
-          id(num_distance_min).publish_state(x);
+          id(host_link).submit_number("range.min_cm", x);
 
   - platform: template
     name: "Zone Max Distance"
@@ -196,9 +195,7 @@ number:
     lambda: "return id(g_distance_max);"
     set_action:
       - lambda: |-
-          id(g_distance_max) = x;
-          id(radar).set_distance_max(x);
-          id(num_distance_max).publish_state(x);
+          id(host_link).submit_number("range.max_cm", x);
 
   - platform: template
     name: "Mount X"
@@ -213,9 +210,7 @@ number:
     lambda: "return id(g_radar_x);"
     set_action:
       - lambda: |-
-          id(g_radar_x) = x;
-          id(radar).set_radar_x(x);
-          id(num_radar_x).publish_state(x);
+          id(host_link).submit_number("install.x_cm", x);
 
   - platform: template
     name: "Mount Y"
@@ -230,9 +225,7 @@ number:
     lambda: "return id(g_radar_y);"
     set_action:
       - lambda: |-
-          id(g_radar_y) = x;
-          id(radar).set_radar_y(x);
-          id(num_radar_y).publish_state(x);
+          id(host_link).submit_number("install.y_cm", x);
 
   - platform: template
     name: "Mount Z"
@@ -240,16 +233,14 @@ number:
     id: num_radar_z
     unit_of_measurement: cm
     min_value: 50
-    max_value: 400
+    max_value: 600
     step: 1
     mode: box
     icon: mdi:ruler-square
     lambda: "return id(g_radar_z);"
     set_action:
       - lambda: |-
-          id(g_radar_z) = x;
-          id(radar).set_radar_z(x);
-          id(num_radar_z).publish_state(x);
+          id(host_link).submit_number("install.z_cm", x);
 
   - platform: template
     name: "Mount Yaw"
@@ -264,9 +255,7 @@ number:
     lambda: "return id(g_yaw);"
     set_action:
       - lambda: |-
-          id(g_yaw) = x;
-          id(radar).set_yaw(x);
-          id(num_yaw).publish_state(x);
+          id(host_link).submit_number("install.yaw_deg", x);
 
   - platform: template
     name: "Mount Pitch"
@@ -281,9 +270,7 @@ number:
     lambda: "return id(g_pitch);"
     set_action:
       - lambda: |-
-          id(g_pitch) = x;
-          id(radar).set_pitch(x);
-          id(num_pitch).publish_state(x);
+          id(host_link).submit_number("install.pitch_deg", x);
 
   - platform: template
     name: "Mount Roll"
@@ -298,9 +285,7 @@ number:
     lambda: "return id(g_roll);"
     set_action:
       - lambda: |-
-          id(g_roll) = x;
-          id(radar).set_roll(x);
-          id(num_roll).publish_state(x);
+          id(host_link).submit_number("install.roll_deg", x);
 
 text:
   - platform: template

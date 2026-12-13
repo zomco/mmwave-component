@@ -291,8 +291,8 @@ static void test_model_frames() {
   mwcp_host::apply_frame(view, sample);
   expect(view.target_n == 1 && view.has_distance && view.distance_cm == 123, "frame copies range");
   one.set_radar(&view);
-  call(one, 5000, sid, 40, 0x0030, "{\"streams\":[{\"id\":\"telemetry\",\"max_rate_hz\":1}]}", out, sizeof(out),
-       &sid, &sent);
+  call(one, 5000, sid, 40, 0x0030, "{\"streams\":[{\"id\":\"telemetry\",\"max_rate_hz\":1}]}", out, sizeof(out), &sid,
+       &sent);
   expect(sent, "telemetry subscribed");
   one.poll(5000);
   char event[2048];
@@ -301,8 +301,7 @@ static void test_model_frames() {
   expect(std::strstr(event, "\"range_cm\":123") && std::strstr(event, "local_cm") == nullptr, "1d target json");
   expect(std::strstr(event, "\"boundary\":\"not_applicable\"") && std::strstr(event, "\"speed_cm_s\":null"),
          "1d speed and boundary");
-  expect(std::strstr(event, "\"speed.cm_s\":{\"value\":null,\"quality\":\"unsupported\""),
-         "top speed unsupported");
+  expect(std::strstr(event, "\"speed.cm_s\":{\"value\":null,\"quality\":\"unsupported\""), "top speed unsupported");
 
   mwcp_host::MwcpSample gone{};
   gone.sample_ms = 6000;
@@ -387,7 +386,8 @@ static void test_shared_config() {
          "2d config is writable and schema-legal");
   g_shared_pubs = 0;
   call(svc, 6000, sid, 30, 0x0022,
-       "{\"base_revision\":\"1\",\"op_id\":\"aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee\",\"changes\":{\"install.yaw_deg\":30}}",
+       "{\"base_revision\":\"1\",\"op_id\":\"aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee\",\"changes\":{\"install.yaw_deg\":"
+       "30}}",
        out, sizeof(out), &sid, &sent);
   svc.export_install(nullptr, nullptr, nullptr, &yaw, nullptr, nullptr);
   expect(sent && std::strstr(out, "\"revision\":\"2\"") && yaw == 30 && g_shared_pubs == 1 && g_shared_yaw == 30,
@@ -396,7 +396,8 @@ static void test_shared_config() {
   svc.export_install(nullptr, nullptr, nullptr, &yaw, nullptr, nullptr);
   expect(yaw == 45 && std::strcmp(svc.revision(), "3") == 0 && g_shared_yaw == 45, "ha and usb share the value");
   call(svc, 6200, sid, 31, 0x0022,
-       "{\"base_revision\":\"2\",\"op_id\":\"bbbbbbbb-bbbb-cccc-dddd-eeeeeeeeeeee\",\"changes\":{\"install.yaw_deg\":10}}",
+       "{\"base_revision\":\"2\",\"op_id\":\"bbbbbbbb-bbbb-cccc-dddd-eeeeeeeeeeee\",\"changes\":{\"install.yaw_deg\":"
+       "10}}",
        out, sizeof(out), &sid, &sent);
   svc.export_install(nullptr, nullptr, nullptr, &yaw, nullptr, nullptr);
   expect(sent && std::strstr(out, "REVISION_CONFLICT") && yaw == 45 && std::strcmp(svc.revision(), "3") == 0,
@@ -490,7 +491,8 @@ static void test_polygon_publish_source() {
   mwcp_host::StoragePort storage{mem_load, mem_store, &mem};
   svc.set_storage(storage);
   char published[256];
-  expect(svc.commit_polygon_text("0,0;100,0;100,100;0,100", 1000, published, sizeof(published)), "legal polygon commits");
+  expect(svc.commit_polygon_text("0,0;100,0;100,100;0,100", 1000, published, sizeof(published)),
+         "legal polygon commits");
   expect(std::strcmp(published, "0,0;100,0;100,100;0,100") == 0, "legal polygon publishes canonical text");
   const char *revision = svc.revision();
   char saved[24];
@@ -515,8 +517,8 @@ static void test_polygon_publish_source() {
   svc.export_boundary(nullptr, &n);
   expect(n == 0, "clear removes the boundary");
 
-  const char *models[] = {"ld2450.yaml", "ld2451.yaml", "ld2452.yaml", "ld2453.yaml", "ld2454.yaml",
-                          "r60abd1_mwcp.yaml"};
+  const char *models[] = {"ld2450.yaml", "ld2451.yaml", "ld2452.yaml",
+                          "ld2453.yaml", "ld2454.yaml", "r60abd1_mwcp.yaml"};
   for (const char *model : models) {
     std::string text;
     const std::string rel = std::string("tests/common/") + model;
@@ -631,8 +633,9 @@ static void test_legacy_area_migration() {
   restored.export_area_text(0, got0, sizeof(got0));
   restored.export_install(nullptr, nullptr, &z, nullptr, nullptr, nullptr);
   expect(std::strcmp(got0, area0_saved) == 0 && z == 210, "old globals do not replace the host record");
-  expect(mwcp_host::publish_area_source(entity, sizeof(entity), global_value, sizeof(global_value), true, got0, conflict),
-         "durable host may replace a conflicting global");
+  expect(
+      mwcp_host::publish_area_source(entity, sizeof(entity), global_value, sizeof(global_value), true, got0, conflict),
+      "durable host may replace a conflicting global");
   expect(std::strcmp(entity, area0_saved) == 0, "published text is the host area, not the old global");
 
   char invalid[] = "0,0;100,0";
@@ -770,8 +773,7 @@ static void test_boot_source_order() {
              armed < call,
          "migration runs after storage load and only when areas are bound");
   expect(host.find("finish_boot_config();", call + 1) == std::string::npos, "setup migrates only once");
-  const char *one_d[] = {"ld2410b.yaml", "ld2410c.yaml", "ld2411s.yaml", "ld2412.yaml", "ld2420.yaml",
-                         "rd03e.yaml"};
+  const char *one_d[] = {"ld2410b.yaml", "ld2410c.yaml", "ld2411s.yaml", "ld2412.yaml", "ld2420.yaml", "rd03e.yaml"};
   for (const char *model : one_d) {
     std::string text;
     expect(load_text((std::string("tests/common/") + model).c_str(), &text), model);
@@ -780,7 +782,157 @@ static void test_boot_source_order() {
   }
 }
 
+static void test_range_configuration() {
+  const char *models[] = {"ld2410b", "ld2410c", "ld2411s", "ld2412", "ld2420", "rd03e"};
+  for (const char *model : models) {
+    MemStore mem{};
+    mwcp_host::StoragePort port{mem_load, mem_store, &mem};
+    auto id = ident();
+    id.configured_model = model;
+    id.dimension = "1D";
+    id.features = mwcp_host::MWCP_CAP_PRESENCE | mwcp_host::MWCP_CAP_DISTANCE | mwcp_host::MWCP_CAP_INSTALL |
+                  mwcp_host::MWCP_CAP_RANGE_CONFIG;
+    mwcp_host::Service svc;
+    svc.begin(id, "0123456789abcdef0123456789abcdef");
+    svc.set_storage(port);
+    expect(!svc.apply_ha_number("range.min_cm", 10, 0), "writes held before boot migration");
+    expect(!svc.configuration_ready(), "unadopted range is not available for publication");
+    mwcp_host::LegacyInstall legacy{};
+    legacy.z = 240;
+    legacy.range.max = 900;
+    legacy.range.split_cm = 200;
+    expect(svc.adopt_boot_sources(&legacy), "range boot migration");
+    expect(svc.range_config().max == 900 && svc.range_config().split_cm == 200, "restore old HA range/bands");
+    char out[4096];
+    uint32_t sid = 0;
+    bool sent = false;
+    hello(svc, out, sizeof(out), &sid);
+    expect(page_has(svc, sid, out, "\"id\":\"position.xy\",\"supported\":false"), "range no measured XY");
+    // Each transaction uses the real parser and persistent store.
+    call(svc, 5000, sid, 30, 0x0021,
+         "{\"base_revision\":\"1\",\"changes\":{\"range.min_cm\":100,\"range.max_cm\":800,\"areas.split_cm\":300}}",
+         out, sizeof(out), &sid, &sent);
+    expect(sent && strstr(out, "\"valid\":true") && svc.range_config().min == 0, "range validate no mutation");
+    call(svc, 5100, sid, 31, 0x0022,
+         "{\"base_revision\":\"1\",\"op_id\":\"11111111-2222-3333-4444-555555555555\","
+         "\"changes\":{\"range.min_cm\":100,\"range.max_cm\":800,\"areas.split_cm\":300,\"install.yaw_deg\":45,"
+         "\"areas.confirm_s\":0.5,\"areas.clear_s\":3,\"areas.pass_speed_cm_s\":100}}",
+         out, sizeof(out), &sid, &sent);
+    expect(sent && strstr(out, "\"ok\":true") && svc.range_config().min == 100 && svc.range_config().max == 800 &&
+               svc.range_config().split_cm == 300,
+           "USB range commit");
+    expect(!svc.apply_ha_number("range.min_cm", 810, 5200), "HA inverted window rejected");
+    expect(!svc.apply_ha_number("areas.split_cm", 301, 5300), "band off-step rejected");
+    expect(!svc.apply_ha_number("areas.confirm_s", 4, 5400), "band out-of-range rejected");
+    expect(!svc.apply_ha_changes("{\"areas.definitions\":[]}", 5500), "range cannot write polygons");
+    mem.fail_store = true;
+    expect(!svc.apply_ha_number("range.max_cm", 700, 5600) && svc.range_config().max == 800,
+           "HA failed persistence rolls range back");
+    call(svc, 5700, sid, 32, 0x0022,
+         "{\"base_revision\":\"2\",\"op_id\":\"22222222-2222-3333-4444-555555555555\",\"changes\":{\"range.max_cm\":"
+         "600}}",
+         out, sizeof(out), &sid, &sent);
+    expect(strstr(out, "STORAGE_FAILED") && svc.range_config().max == 800 && strcmp(svc.revision(), "2") == 0,
+           "USB failed persistence rolls range and revision back");
+    mem.fail_store = false;
+    expect(svc.apply_ha_number("range.max_cm", 700, 5800), "HA commits same canonical store");
+    call(svc, 5900, sid, 33, 0x0022,
+         "{\"base_revision\":\"2\",\"op_id\":\"33333333-2222-3333-4444-555555555555\",\"changes\":{\"range.max_cm\":"
+         "600}}",
+         out, sizeof(out), &sid, &sent);
+    expect(strstr(out, "REVISION_CONFLICT") && svc.range_config().max == 700, "HA invalidates stale USB draft");
+    // Read all configuration pages, using fresh request ids and time windows.
+    char request[160] = "{}";
+    bool saw_range = false, saw_bands = false;
+    for (int page = 0; page < 8; page++) {
+      call(svc, 6000 + page * 200, sid, 40 + page, 0x0020, request, out, sizeof(out), &sid, &sent);
+      saw_range |= strstr(out, "\"key\":\"range.max_cm\",\"value\":700") != nullptr;
+      saw_bands |= strstr(out, "\"key\":\"areas.split_cm\",\"value\":300") != nullptr;
+      const char *cursor = strstr(out, "\"next_cursor\":\"");
+      if (!cursor)
+        break;
+      cursor += strlen("\"next_cursor\":\"");
+      const char *end = strchr(cursor, '"');
+      snprintf(request, sizeof(request), "{\"cursor\":\"%.*s\"}", static_cast<int>(end - cursor), cursor);
+    }
+    expect(saw_range && saw_bands, "USB readback includes canonical HA update");
+    mwcp_host::Service reboot;
+    reboot.begin(id, "fedcba9876543210fedcba9876543210");
+    reboot.set_storage(port);
+    reboot.load_storage();
+    legacy.range.max = 900;
+    expect(reboot.has_durable() && reboot.adopt_boot_sources(&legacy) && reboot.range_config().max == 700 &&
+               reboot.range_config().split_cm == 300,
+           "reboot durable values override old globals");
+    float yaw = 0;
+    reboot.export_number("install.yaw_deg", &yaw);
+    expect(yaw == 45, "range install persisted");
+    expect(reboot.apply_ha_number("range.max_cm", 0, 8000), "zero disables upper range gate");
+    legacy.range.min = 1000;
+    legacy.range.max = 100;
+    mwcp_host::Service invalid;
+    invalid.begin(id, "fedcba9876543210fedcba9876543210");
+    MemStore empty{};
+    mwcp_host::StoragePort empty_port{mem_load, mem_store, &empty};
+    invalid.set_storage(empty_port);
+    expect(!invalid.adopt_boot_sources(&legacy) && !empty.present[0], "invalid legacy not silently saved");
+  }
+  // Upgrade the previous fixed-size schema without overwriting durable pose.
+  MemStore old_mem{};
+  mwcp_host::StoragePort old_port{mem_load, mem_store, &old_mem};
+  auto old_id = ident();
+  mwcp_host::Service old;
+  old.begin(old_id, "0123456789abcdef0123456789abcdef");
+  old.set_storage(old_port);
+  mwcp_host::LegacyInstall legacy{};
+  legacy.z = 330;
+  legacy.yaw = 75;
+  expect(old.adopt_boot_sources(&legacy), "schema1 fixture");
+  old_id.features = mwcp_host::MWCP_CAP_INSTALL | mwcp_host::MWCP_CAP_RANGE_CONFIG;
+  mwcp_host::Service upgraded;
+  upgraded.begin(old_id, "0123456789abcdef0123456789abcdef");
+  upgraded.set_storage(old_port);
+  upgraded.load_storage();
+  legacy.z = 240;
+  legacy.yaw = 0;
+  legacy.range.max = 900;
+  old_mem.fail_store = true;
+  expect(!upgraded.adopt_boot_sources(&legacy) && !upgraded.apply_ha_number("range.min_cm", 20, 1000),
+         "schema upgrade failure blocks writes without replacing legacy");
+  expect(!upgraded.configuration_ready(), "failed upgrade cannot publish default range to HA");
+  old_mem.fail_store = false;
+  expect(upgraded.adopt_boot_sources(&legacy), "schema1 range upgrade");
+  float value = 0;
+  upgraded.export_number("install.z_cm", &value);
+  expect(value == 330 && upgraded.range_config().max == 900, "upgrade preserves pose and imports range");
+  upgraded.export_number("install.yaw_deg", &value);
+  expect(value == 75, "upgrade preserves orientation");
+  mwcp_host::Service catalog;
+  catalog.begin(old_id, "0123456789abcdef0123456789abcdef");
+  char out[4096], request[160] = "{}";
+  uint32_t sid = 0;
+  bool sent = false;
+  hello(catalog, out, sizeof(out), &sid);
+  bool saw_min = false, saw_max = false, saw_split = false, saw_last = false;
+  for (int page = 0; page < 16; page++) {
+    call(catalog, 2000 + page * 200, sid, 2 + page, 0x0011, request, out, sizeof(out), &sid, &sent);
+    expect(sent && strstr(out, "\"ok\":true") && config_objects_legal(out), "range catalog page legal");
+    saw_min |= strstr(out, "\"id\":\"range.min_cm\"") != nullptr;
+    saw_max |= strstr(out, "\"id\":\"range.max_cm\"") != nullptr;
+    saw_split |= strstr(out, "\"id\":\"areas.split_cm\"") != nullptr;
+    saw_last |= strstr(out, "\"id\":\"areas.pass_speed_cm_s\"") != nullptr;
+    const char *cursor = strstr(out, "\"next_cursor\":\"");
+    if (!cursor)
+      break;
+    cursor += strlen("\"next_cursor\":\"");
+    const char *end = strchr(cursor, '"');
+    snprintf(request, sizeof(request), "{\"cursor\":\"%.*s\"}", static_cast<int>(end - cursor), cursor);
+  }
+  expect(saw_min && saw_max && saw_split && saw_last, "range capabilities all reachable across pages");
+}
+
 int main() {
+  test_range_configuration();
   test_boot_source_order();
   test_polygon_publish_source();
   test_legacy_area_migration();

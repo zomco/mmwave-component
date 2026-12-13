@@ -9,6 +9,7 @@
 #include "mwcp_wifi_adapter.h"
 
 #include "esphome/components/text/text.h"
+#include "esphome/components/number/number.h"
 #include "esphome/core/component.h"
 #include "esphome/core/preferences.h"
 
@@ -26,6 +27,8 @@ class MwcpHost : public Component {
   float get_setup_priority() const override { return -200.0f; }
   void set_radar(MwcpRadar *radar) { radar_ = radar; }
   bool submit_number(const char *key, float value);
+  void bind_number(const char *key, number::Number *entity, float *global);
+  void publish_numbers_to_ha();
   bool submit_polygon(const char *text);
   bool commit_area_text(uint8_t slot, const char *text);
   void bind_area_slot(uint8_t slot, text::Text *entity, std::string *global);
@@ -56,6 +59,13 @@ class MwcpHost : public Component {
   void sample_wifi_state_();
 
   MwcpRadar *radar_{nullptr};
+  struct NumberBinding {
+    const char *key = nullptr;
+    number::Number *entity = nullptr;
+    float *global = nullptr;
+  };
+  NumberBinding numbers_[12]{};
+  uint8_t number_count_ = 0;
   mwcp_host::Service service_{};
   mwcp_host::RadarView radar_view_{};
   MwcpHostLink link_{};

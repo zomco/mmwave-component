@@ -2,6 +2,7 @@
 #include "radar_observe.h"
 #include "mwcp_diag_fmt.h"
 #include <cstring>
+#include <cmath>
 #if defined(MWCP_LOG_PRESSURE_HZ) && MWCP_LOG_PRESSURE_HZ > 0
 #include <esp_heap_caps.h>
 #endif
@@ -431,10 +432,12 @@ bool parse_num(const char *v, size_t n, double *out) {
   buf[n] = 0;
   char *end = nullptr;
   *out = strtod(buf, &end);
-  return end && *end == 0;
+  return end && *end == 0 && std::isfinite(*out);
 }
 
 bool on_step(double value, double minv, double step) {
+  if (!std::isfinite(value))
+    return false;
   double q = (value - minv) / step;
   double nearest =
       q >= 0 ? static_cast<double>(static_cast<long>(q + 0.5)) : static_cast<double>(static_cast<long>(q - 0.5));
@@ -442,6 +445,17 @@ bool on_step(double value, double minv, double step) {
   if (diff < 0)
     diff = -diff;
   return diff <= 1e-6 && value >= minv - 1e-9 && value <= (minv + step * 100000);
+}
+
+bool valid_range(const RangeConfig &range) {
+  const float values[] = {range.min, range.max, range.split_cm, range.confirm_s, range.clear_s, range.pass_speed_cm_s};
+  const float maxs[] = {1000, 1000, 800, 3, 15, 200};
+  for (int i = 0; i < 6; i++)
+    if (!std::isfinite(values[i]) || values[i] < 0 || values[i] > maxs[i])
+      return false;
+  // Legacy HA values may predate the present step sizes. Preserve valid
+  // restored values exactly; new writes still enforce capability steps.
+  return range.max == 0 || range.min <= range.max;
 }
 
 bool parse_u64(const char *s, uint64_t *out) {
@@ -535,6 +549,10 @@ const char *kActions[] = {
 }  // namespace
 
 bool Service::config_key_ok(const char *key) const {
+  if (strcmp(key, "range.min_cm") == 0 || strcmp(key, "range.max_cm") == 0 || strcmp(key, "areas.split_cm") == 0 ||
+      strcmp(key, "areas.confirm_s") == 0 || strcmp(key, "areas.clear_s") == 0 ||
+      strcmp(key, "areas.pass_speed_cm_s") == 0)
+    return (id_.features & MWCP_CAP_RANGE_CONFIG) != 0;
   if (id_.features == 0 || id_.features == MWCP_CAP_R60)
     return true;
   if (strncmp(key, "install.", 8) == 0)
@@ -551,7 +569,7 @@ int Service::catalog_count(uint16_t code) const {
     const bool reset = id_.features == 0 || (id_.features & MWCP_CAP_RESET) != 0;
     return reset ? 2 : 1;
   }
-  return 19;
+  return (id_.features & MWCP_CAP_RANGE_CONFIG) ? 25 : 19;
 }
 
 const char *Service::catalog_item(uint16_t code, int index) const {
@@ -661,6 +679,25 @@ const char *Service::catalog_item(uint16_t code, int index) const {
                "\"restart_required\":false,\"schema_id\":\"r60.areas.v1\",\"min_items\":0,\"max_items\":3}",
                yn(on(MWCP_CAP_AREAS)));
       break;
+    case 19:
+    case 20:
+    case 21:
+    case 22:
+    case 23:
+    case 24: {
+      const char *ids[] = {"range.min_cm",    "range.max_cm",  "areas.split_cm",
+                           "areas.confirm_s", "areas.clear_s", "areas.pass_speed_cm_s"};
+      const char *units[] = {"cm", "cm", "cm", "s", "s", "cm/s"};
+      const int maxs[] = {1000, 1000, 800, 3, 15, 200};
+      const char *steps[] = {"10", "10", "10", "0.1", "0.1", "5"};
+      const int i = index - 19;
+      snprintf(buf, sizeof(buf),
+               "{\"kind\":\"config\",\"id\":\"%s\",\"type\":\"number\",\"unit\":\"%s\",\"minimum\":0,"
+               "\"maximum\":%d,\"step\":%s,\"writable\":true,\"domain\":\"host\","
+               "\"label_key\":\"%s\",\"restart_required\":false}",
+               ids[i], units[i], maxs[i], steps[i], ids[i]);
+      break;
+    }
     default:
       buf[0] = 0;
       break;
@@ -910,11 +947,39 @@ void Service::export_install(float *x, float *y, float *z, float *yaw, float *pi
 
 bool Service::apply_ha_number(const char *key, float value, uint32_t now_ms) {
   char changes[96];
-  snprintf(changes, sizeof(changes), "{\"%s\":%.4g}", key, static_cast<double>(value));
+  snprintf(changes, sizeof(changes), "{\"%s\":%.7g}", key, static_cast<double>(value));
   return apply_ha_changes(changes, now_ms);
 }
 
+bool Service::export_number(const char *key, float *value) const {
+  if (!key || !value)
+    return false;
+  const char *keys[] = {"install.x_cm",      "install.y_cm",     "install.z_cm",  "install.yaw_deg",
+                        "install.pitch_deg", "install.roll_deg", "range.min_cm",  "range.max_cm",
+                        "areas.split_cm",    "areas.confirm_s",  "areas.clear_s", "areas.pass_speed_cm_s"};
+  const float values[] = {static_cast<float>(x_cm_),
+                          static_cast<float>(y_cm_),
+                          static_cast<float>(z_cm_),
+                          yaw_tenth_ / 10.f,
+                          pitch_half_ / 2.f,
+                          roll_half_ / 2.f,
+                          range_.min,
+                          range_.max,
+                          range_.split_cm,
+                          range_.confirm_s,
+                          range_.clear_s,
+                          range_.pass_speed_cm_s};
+  for (int i = 0; i < 12; i++)
+    if (strcmp(keys[i], key) == 0) {
+      *value = values[i];
+      return true;
+    }
+  return false;
+}
+
 bool Service::apply_ha_changes(const char *changes, uint32_t now_ms) {
+  if ((id_.features & MWCP_CAP_RANGE_CONFIG) && !range_loaded_)
+    return false;
   if (!changes || strcmp(storage_, "recovery_required") == 0 || tokens_ <= 0)
     return false;
   if (revision_u64() == 0xffffffffffffffffull)
@@ -924,6 +989,7 @@ bool Service::apply_ha_changes(const char *changes, uint32_t now_ms) {
   if (!apply_changes(reinterpret_cast<const uint8_t *>(changes), strlen(changes), nullptr, 0, &field, &ecode, false))
     return false;
   const int32_t saved_x = x_cm_, saved_y = y_cm_, saved_z = z_cm_;
+  const RangeConfig saved_range = range_;
   const int16_t saved_yaw = yaw_tenth_, saved_pitch = pitch_half_, saved_roll = roll_half_;
   const bool saved_boundary = boundary_set_;
   const uint8_t saved_bn = boundary_n_;
@@ -935,9 +1001,10 @@ bool Service::apply_ha_changes(const char *changes, uint32_t now_ms) {
   strncpy(saved_rev, revision_, sizeof(saved_rev) - 1);
   if (!apply_changes(reinterpret_cast<const uint8_t *>(changes), strlen(changes), nullptr, 0, &field, &ecode, true))
     return false;
-  const bool same = x_cm_ == saved_x && y_cm_ == saved_y && z_cm_ == saved_z && yaw_tenth_ == saved_yaw &&
-                    pitch_half_ == saved_pitch && roll_half_ == saved_roll && boundary_set_ == saved_boundary &&
-                    boundary_n_ == saved_bn && memcmp(boundary_, saved_pts, sizeof(saved_pts)) == 0 &&
+  const bool same = memcmp(&range_, &saved_range, sizeof(range_)) == 0 && x_cm_ == saved_x && y_cm_ == saved_y &&
+                    z_cm_ == saved_z && yaw_tenth_ == saved_yaw && pitch_half_ == saved_pitch &&
+                    roll_half_ == saved_roll && boundary_set_ == saved_boundary && boundary_n_ == saved_bn &&
+                    memcmp(boundary_, saved_pts, sizeof(saved_pts)) == 0 &&
                     memcmp(areas_, saved_areas, sizeof(saved_areas)) == 0;
   if (same) {
     x_cm_ = saved_x;
@@ -954,6 +1021,7 @@ bool Service::apply_ha_changes(const char *changes, uint32_t now_ms) {
   }
   bump_revision();
   if (!persist_config()) {
+    range_ = saved_range;
     x_cm_ = saved_x;
     y_cm_ = saved_y;
     z_cm_ = saved_z;
@@ -1483,6 +1551,13 @@ void Service::fill_blob(void *blob) const {
     memcpy(b->commit_sha[i], commits_[i].sha, 32);
     strncpy(b->commit_rev[i], commits_[i].revision, 23);
   }
+  // Schema 2 is range-only and retains the schema-1 byte size / preference
+  // keys. Its unused polygon payload holds six floats; schema 1 stays exact
+  // for R60 and 2D devices. Never reinterpret this as measured geometry.
+  if (id_.features & MWCP_CAP_RANGE_CONFIG) {
+    b->schema = 2;
+    memcpy(b->boundary, &range_, sizeof(range_));
+  }
   b->crc = blob_crc(*b);
 }
 
@@ -1495,6 +1570,9 @@ void Service::read_blob(const void *blob) {
   yaw_tenth_ = b.yaw_tenth;
   pitch_half_ = b.pitch_half;
   roll_half_ = b.roll_half;
+  range_loaded_ = b.schema == 2;
+  if (range_loaded_)
+    memcpy(&range_, b.boundary, sizeof(range_));
   boundary_set_ = b.boundary_set != 0;
   boundary_n_ = b.boundary_n > 64 ? 64 : b.boundary_n;
   for (int i = 0; i < boundary_n_; i++) {
@@ -1529,10 +1607,17 @@ void Service::load_storage() {
     memset(&slots[i], 0, sizeof(slots[i]));
     if (!storage_port_.load(storage_port_.user, i, reinterpret_cast<uint8_t *>(&slots[i]), sizeof(Blob)))
       continue;
-    if (slots[i].magic != kMagic || slots[i].schema != 1)
+    if (slots[i].magic != kMagic ||
+        (slots[i].schema != 1 && !(slots[i].schema == 2 && (id_.features & MWCP_CAP_RANGE_CONFIG))))
       continue;
     if (slots[i].crc != blob_crc(slots[i]))
       continue;
+    if (slots[i].schema == 2) {
+      RangeConfig range;
+      memcpy(&range, slots[i].boundary, sizeof(range));
+      if (!valid_range(range))
+        continue;
+    }
     ok[i] = true;
   }
   int both_present = 0;
@@ -1574,7 +1659,9 @@ bool Service::persist_config() {
   for (int i = 0; i < 2; i++) {
     if (!storage_port_.load(storage_port_.user, i, reinterpret_cast<uint8_t *>(&cur[i]), sizeof(Blob)))
       continue;
-    if (cur[i].magic == kMagic && cur[i].crc == blob_crc(cur[i]))
+    if (cur[i].magic == kMagic &&
+        (cur[i].schema == 1 || (cur[i].schema == 2 && (id_.features & MWCP_CAP_RANGE_CONFIG))) &&
+        cur[i].crc == blob_crc(cur[i]))
       ok[i] = true;
   }
   if (ok[0] && (!ok[1] || revcmp(cur[0].revision, cur[1].revision) >= 0))
@@ -1657,6 +1744,10 @@ bool Service::commit_polygon_text(const char *text, uint32_t now_ms, char *publi
 }
 
 bool Service::migrate_legacy(const LegacyInstall &legacy) {
+  if ((id_.features & MWCP_CAP_RANGE_CONFIG) && !valid_range(legacy.range)) {
+    strcpy(storage_, "degraded");
+    return false;
+  }
   if (strcmp(storage_, "recovery_required") == 0)
     return false;
   Blob probe;
@@ -1690,6 +1781,7 @@ bool Service::migrate_legacy(const LegacyInstall &legacy) {
     }
   }
   const int32_t saved_x = x_cm_;
+  const RangeConfig saved_range = range_;
   const int32_t saved_y = y_cm_;
   const int32_t saved_z = z_cm_;
   const int16_t saved_yaw = yaw_tenth_;
@@ -1710,6 +1802,8 @@ bool Service::migrate_legacy(const LegacyInstall &legacy) {
   yaw_tenth_ = static_cast<int16_t>(legacy.yaw * 10);
   pitch_half_ = static_cast<int16_t>(legacy.pitch * 2);
   roll_half_ = static_cast<int16_t>(legacy.roll * 2);
+  if (id_.features & MWCP_CAP_RANGE_CONFIG)
+    range_ = legacy.range;
   boundary_set_ = legacy.has_polygon && legacy.polygon_n >= 3;
   boundary_n_ = boundary_set_ ? static_cast<uint8_t>(legacy.polygon_n) : 0;
   for (int i = 0; i < boundary_n_ && i < 64; i++) {
@@ -1719,6 +1813,7 @@ bool Service::migrate_legacy(const LegacyInstall &legacy) {
   memcpy(areas_, staged, sizeof(areas_));
   strcpy(revision_, "1");
   if (!persist_config()) {
+    range_ = saved_range;
     x_cm_ = saved_x;
     y_cm_ = saved_y;
     z_cm_ = saved_z;
@@ -1733,6 +1828,7 @@ bool Service::migrate_legacy(const LegacyInstall &legacy) {
     revision_[sizeof(revision_) - 1] = 0;
     return false;
   }
+  range_loaded_ = (id_.features & MWCP_CAP_RANGE_CONFIG) != 0;
   return true;
 }
 
@@ -1744,6 +1840,20 @@ bool Service::adopt_boot_sources(const LegacyInstall *staged) {
     return false;
   if (strcmp(storage_, "recovery_required") == 0)
     return false;
+  if (durable_ && (id_.features & MWCP_CAP_RANGE_CONFIG) && !range_loaded_) {
+    // Upgrade an older host record without replacing its installation.
+    if (!staged || !valid_range(staged->range)) {
+      strcpy(storage_, "degraded");
+      return false;
+    }
+    const RangeConfig saved = range_;
+    range_ = staged->range;
+    if (!persist_config()) {
+      range_ = saved;
+      return false;
+    }
+    range_loaded_ = true;
+  }
   if (durable_)
     return true;
   if (staged == nullptr) {
@@ -2417,7 +2527,7 @@ bool Service::handle(uint32_t now_ms, uint32_t session, uint32_t request, uint16
       }
     }
     if (wrote < 0) {
-      if (strcmp(storage_, "recovery_required") == 0) {
+      if (strcmp(storage_, "recovery_required") == 0 || ((id_.features & MWCP_CAP_RANGE_CONFIG) && !range_loaded_)) {
         wrote = fail(out, cap, "STORAGE_FAILED", "recovery required", nullptr, nullptr);
       } else if (revision_u64() == 0xffffffffffffffffull) {
         wrote = fail(out, cap, "STORAGE_FAILED", "revision limit", "base_revision", nullptr);
@@ -2435,6 +2545,7 @@ bool Service::handle(uint32_t now_ms, uint32_t session, uint32_t request, uint16
         const int32_t saved_x = x_cm_;
         const int32_t saved_y = y_cm_;
         const int32_t saved_z = z_cm_;
+        const RangeConfig saved_range = range_;
         const bool saved_boundary = boundary_set_;
         const uint8_t saved_bn = boundary_n_;
         Point saved_pts[64];
@@ -2445,6 +2556,7 @@ bool Service::handle(uint32_t now_ms, uint32_t session, uint32_t request, uint16
         const int16_t saved_pitch = pitch_half_;
         const int16_t saved_roll = roll_half_;
         auto restore = [&]() {
+          range_ = saved_range;
           x_cm_ = saved_x;
           y_cm_ = saved_y;
           z_cm_ = saved_z;
@@ -2823,11 +2935,15 @@ bool Service::handle(uint32_t now_ms, uint32_t session, uint32_t request, uint16
                          rev, items);
     }
   } else if (code == 0x0020) {
-    const char *all_keys[] = {"install.x_cm",      "install.y_cm",     "install.z_cm",         "install.yaw_deg",
-                              "install.pitch_deg", "install.roll_deg", "geometry.boundary_cm", "areas.definitions"};
-    const char *keys[8];
+    if (!configuration_ready())
+      wrote = fail(out, cap, "STORAGE_FAILED", "Legacy configuration has not been adopted", nullptr, nullptr);
+    const char *all_keys[] = {"install.x_cm",      "install.y_cm",         "install.z_cm",         "install.yaw_deg",
+                              "install.pitch_deg", "install.roll_deg",     "geometry.boundary_cm", "areas.definitions",
+                              "range.min_cm",      "range.max_cm",         "areas.split_cm",       "areas.confirm_s",
+                              "areas.clear_s",     "areas.pass_speed_cm_s"};
+    const char *keys[14];
     int count = 0;
-    for (int i = 0; i < 8; i++) {
+    for (int i = 0; i < 14; i++) {
       if (config_key_ok(all_keys[i]))
         keys[count++] = all_keys[i];
     }
@@ -2856,7 +2972,7 @@ bool Service::handle(uint32_t now_ms, uint32_t session, uint32_t request, uint16
           else {
             for (const char *p = rest; p < colon; p++)
               off = off * 10ul + static_cast<unsigned long>(*p - '0');
-            if (off > 8)
+            if (off > static_cast<unsigned long>(count))
               wrote = fail(out, cap, "INVALID_ARGUMENT", "Bad cursor", "cursor", nullptr);
             else if (strcmp(colon + 1, revision_) != 0)
               wrote = fail(out, cap, "REVISION_CONFLICT", "Snapshot changed", "cursor", nullptr);
@@ -2914,6 +3030,10 @@ bool Service::handle(uint32_t now_ms, uint32_t session, uint32_t request, uint16
             if (!fit)
               item_wr = -1;
           }
+        } else if (strcmp(key, "areas.definitions") != 0) {
+          float value = 0;
+          if (export_number(key, &value))
+            item_wr = snprintf(one, sizeof(one), "{\"key\":\"%s\",\"value\":%.7g}", key, static_cast<double>(value));
         } else {
           static char areas_json[1600];
           areas_json[0] = 0;
@@ -3164,10 +3284,11 @@ bool Service::handle(uint32_t now_ms, uint32_t session, uint32_t request, uint16
 bool Service::apply_changes(const uint8_t *payload, size_t len, char *, size_t, const char **field, const char **code,
                             bool publish) {
   const char *json = reinterpret_cast<const char *>(payload);
-  static const char *all_keys[] = {"install.x_cm",         "install.y_cm",      "install.z_cm",
-                                   "install.yaw_deg",      "install.pitch_deg", "install.roll_deg",
-                                   "geometry.boundary_cm", "areas.definitions", nullptr};
-  const char *keys[9];
+  static const char *all_keys[] = {
+      "install.x_cm",     "install.y_cm",         "install.z_cm",      "install.yaw_deg",       "install.pitch_deg",
+      "install.roll_deg", "geometry.boundary_cm", "areas.definitions", "range.min_cm",          "range.max_cm",
+      "areas.split_cm",   "areas.confirm_s",      "areas.clear_s",     "areas.pass_speed_cm_s", nullptr};
+  const char *keys[15];
   int key_n = 0;
   for (int i = 0; all_keys[i] != nullptr; i++) {
     if (config_key_ok(all_keys[i]))
@@ -3185,6 +3306,30 @@ bool Service::apply_changes(const uint8_t *payload, size_t len, char *, size_t, 
   const char *vs = nullptr;
   size_t vn = 0;
   double num = 0;
+  RangeConfig range = range_;
+  const char *band_keys[] = {"range.min_cm",    "range.max_cm",  "areas.split_cm",
+                             "areas.confirm_s", "areas.clear_s", "areas.pass_speed_cm_s"};
+  float *band_values[] = {&range.min,       &range.max,     &range.split_cm,
+                          &range.confirm_s, &range.clear_s, &range.pass_speed_cm_s};
+  const double maxima[] = {1000, 1000, 800, 3, 15, 200};
+  const double steps[] = {10, 10, 10, .1, .1, 5};
+  for (int i = 0; i < 6; i++) {
+    if (!find_key(json, len, band_keys[i], &vs, &vn))
+      continue;
+    if (!parse_num(vs, vn, &num) || num < 0 || num > maxima[i] || !on_step(num, 0, steps[i])) {
+      *field = band_keys[i];
+      *code = "OUT_OF_RANGE";
+      return false;
+    }
+    *band_values[i] = static_cast<float>(num);
+  }
+  if (range.max != 0 && range.min > range.max) {
+    *field = "range.min_cm";
+    *code = "OUT_OF_RANGE";
+    return false;
+  }
+  if (publish)
+    range_ = range;
   if (find_key(json, len, "install.z_cm", &vs, &vn)) {
     if (!parse_num(vs, vn, &num) || num < 50 || num > 600 || !on_step(num, 50, 1)) {
       *field = "install.z_cm";

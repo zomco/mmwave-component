@@ -25,13 +25,45 @@ class LD2411SComponent : public Component, public uart::UARTDevice, public espho
   const char *mwcp_dimension() const override { return "1D"; }
   int mwcp_max_targets() const override { return 1; }
   uint32_t mwcp_features() const override {
-    return mwcp_host::MWCP_CAP_PRESENCE | mwcp_host::MWCP_CAP_DISTANCE | mwcp_host::MWCP_CAP_MOTION;
+    return mwcp_host::MWCP_CAP_INSTALL | mwcp_host::MWCP_CAP_RANGE_CONFIG | mwcp_host::MWCP_CAP_PRESENCE |
+           mwcp_host::MWCP_CAP_DISTANCE | mwcp_host::MWCP_CAP_MOTION;
   }
   void mwcp_set_observer(mwcp_host::MwcpObserver fn, void *user) override {
     mwcp_observer_ = fn;
     mwcp_user_ = user;
   }
   void mwcp_set_applying(bool applying) override { mwcp_applying_ = applying; }
+  void mwcp_apply_install(float x, float y, float z, float yaw, float pitch, float roll) override {
+    set_radar_x(x);
+    set_radar_y(y);
+    set_radar_z(z);
+    set_yaw(yaw);
+    set_pitch(pitch);
+    set_roll(roll);
+  }
+  void mwcp_apply_range(const mwcp_host::RangeConfig &range) override {
+    set_distance_min(range.min);
+    set_distance_max(range.max);
+    set_area_split(range.split_cm);
+    set_area_confirm_ms(static_cast<uint32_t>(range.confirm_s * 1000.f + 0.5f));
+    set_area_clear_ms(static_cast<uint32_t>(range.clear_s * 1000.f + 0.5f));
+    set_area_pass_speed(range.pass_speed_cm_s);
+  }
+  bool mwcp_export_legacy(mwcp_host::LegacyInstall *out) override {
+    if (!out)
+      return false;
+    out->x = cal_.radar_x;
+    out->y = cal_.radar_y;
+    out->z = cal_.radar_z;
+    out->yaw = cal_.yaw;
+    out->pitch = cal_.pitch;
+    out->roll = cal_.roll;
+    out->has_polygon = false;
+    out->polygon_n = 0;
+    out->range.min = cal_.distance_min;
+    out->range.max = cal_.distance_max;
+    return true;
+  }
   void emit_mwcp_(const mwcp_host::MwcpSample &sample) {
     if (mwcp_observer_ != nullptr && !mwcp_applying_)
       mwcp_observer_(sample, mwcp_user_);

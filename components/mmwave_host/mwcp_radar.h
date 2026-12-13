@@ -21,6 +21,7 @@ class MwcpRadar {
   virtual bool mwcp_is_r60() const { return false; }
   virtual void mwcp_set_applying(bool) {}
   virtual void mwcp_apply_install(float, float, float, float, float, float) {}
+  virtual void mwcp_apply_range(const mwcp_host::RangeConfig &) {}
   virtual void mwcp_clear_boundary() {}
   virtual void mwcp_add_boundary_point(float, float) {}
   virtual void mwcp_clear_area(uint8_t) {}

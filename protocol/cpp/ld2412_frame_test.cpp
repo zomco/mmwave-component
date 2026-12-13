@@ -45,10 +45,10 @@ std::string hex_of(const uint8_t *data, size_t len) {
 
 const uint8_t kNormal[] = {0xF4, 0xF3, 0xF2, 0xF1, 0x0B, 0x00, 0x02, 0xAA, 0x02, 0x51, 0x00,
                            0x00, 0x00, 0x00, 0x3B, 0x55, 0x00, 0xF8, 0xF7, 0xF6, 0xF5};
-const uint8_t kEngineering[] = {
-    0xF4, 0xF3, 0xF2, 0xF1, 0x2B, 0x00, 0x01, 0xAA, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x0D, 0x0D, 0x00,
-    0x03, 0x02, 0x01, 0x00, 0x00, 0x00, 0x00, 0x02, 0x02, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x04, 0x7E, 0x61,
-    0x0D, 0x0F, 0x05, 0x05, 0x04, 0x02, 0x01, 0x02, 0x01, 0xE3, 0x00, 0x55, 0x00, 0xF8, 0xF7, 0xF6, 0xF5};
+const uint8_t kEngineering[] = {0xF4, 0xF3, 0xF2, 0xF1, 0x2B, 0x00, 0x01, 0xAA, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00,
+                                0x00, 0x0D, 0x0D, 0x00, 0x03, 0x02, 0x01, 0x00, 0x00, 0x00, 0x00, 0x02, 0x02, 0x02,
+                                0x00, 0x00, 0x00, 0x00, 0x00, 0x04, 0x7E, 0x61, 0x0D, 0x0F, 0x05, 0x05, 0x04, 0x02,
+                                0x01, 0x02, 0x01, 0xE3, 0x00, 0x55, 0x00, 0xF8, 0xF7, 0xF6, 0xF5};
 
 void push_basic(esphome::ld2412::ld2412Component &radar, uint8_t state, uint16_t moving, uint8_t moving_energy,
                 uint16_t still, uint8_t still_energy) {
@@ -143,7 +143,8 @@ int main() {
   radar.inject_mock_data(sticky);
   expect(cap.view.presence && cap.view.distance_cm == 81, "truncated prefix then a valid frame");
 
-  std::string garbage = std::string("00 11 ") + hex_of(kNormal, sizeof(kNormal)) + " " + hex_of(kEngineering, sizeof(kEngineering));
+  std::string garbage =
+      std::string("00 11 ") + hex_of(kNormal, sizeof(kNormal)) + " " + hex_of(kEngineering, sizeof(kEngineering));
   radar.inject_mock_data(garbage);
   expect(cap.view.presence && !cap.view.has_distance && cap.view.target_n == 0, "sticky second frame wins");
 
@@ -293,8 +294,8 @@ int main() {
   boot.loop();
   expect(boot.tx.size() == sizeof(enable) && std::memcmp(boot.tx.data(), enable, sizeof(enable)) == 0,
          "enable-config matches protocol 2.2.1");
-  const uint8_t enable_ack[] = {0xFD, 0xFC, 0xFB, 0xFA, 0x08, 0x00, 0xFF, 0x01,
-                                0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x04, 0x03, 0x02, 0x01};
+  const uint8_t enable_ack[] = {0xFD, 0xFC, 0xFB, 0xFA, 0x08, 0x00, 0xFF, 0x01, 0x00,
+                                0x00, 0x01, 0x00, 0x00, 0x00, 0x04, 0x03, 0x02, 0x01};
   boot.inject_mock_data(hex_of(enable_ack, sizeof(enable_ack)));
   boot.loop();
   expect(boot.tx.size() == sizeof(enable) + sizeof(eng) &&
@@ -330,8 +331,8 @@ int main() {
   refused.loop();
   expect(refused.tx.size() == sizeof(enable) && std::memcmp(refused.tx.data(), enable, sizeof(enable)) == 0,
          "refused session sent enable-config");
-  const uint8_t bad_ack[] = {0xFD, 0xFC, 0xFB, 0xFA, 0x08, 0x00, 0xFF, 0x01,
-                             0x01, 0x00, 0x01, 0x00, 0x00, 0x00, 0x04, 0x03, 0x02, 0x01};
+  const uint8_t bad_ack[] = {0xFD, 0xFC, 0xFB, 0xFA, 0x08, 0x00, 0xFF, 0x01, 0x01,
+                             0x00, 0x01, 0x00, 0x00, 0x00, 0x04, 0x03, 0x02, 0x01};
   refused.inject_mock_data(hex_of(bad_ack, sizeof(bad_ack)));
   const size_t before = refused.tx.size();
   refused.loop();
@@ -366,6 +367,46 @@ int main() {
     never.loop();
   }
   expect(never.tx.size() == 3 * sizeof(end), "a module that never reported also gets the bounded recovery");
+
+  // Apply the real USB adapter settings, then drive legal UART frames.
+  // This checks effects on HA/firmware processing, not just config readback.
+  esphome::ld2412::ld2412Component configured;
+  esphome::binary_sensor::BinarySensor enhanced, near, far;
+  esphome::sensor::Sensor projected_x, projected_y;
+  Capture configured_capture;
+  configured.set_presence_sensor(&enhanced);
+  configured.set_area_occupied_sensor(0, &near);
+  configured.set_area_occupied_sensor(1, &far);
+  configured.set_room_x_sensor(&projected_x);
+  configured.set_room_y_sensor(&projected_y);
+  configured.mwcp_set_observer(on_sample, &configured_capture);
+  configured.mwcp_apply_install(0, 0, 240, 90, 0, 0);
+  mwcp_host::RangeConfig settings;
+  settings.max = 100;
+  settings.split_cm = 50;
+  settings.confirm_s = 0;
+  settings.clear_s = 0;
+  configured.mwcp_apply_range(settings);
+  push_basic(configured, 2, 0, 0, 80, 40);
+  expect(enhanced.state && !near.state && far.state, "configured range permits far occupancy");
+  expect(std::fabs(projected_x.state - 80) < .01 && std::fabs(projected_y.state) < .01,
+         "installation applies to projected room position");
+  expect(!configured_capture.view.has_xy, "projection never advertised as measured XY");
+  settings.max = 60;
+  configured.mwcp_apply_range(settings);
+  push_basic(configured, 2, 0, 0, 80, 40);
+  expect(!enhanced.state && !near.state && !far.state, "distance gate filters enhanced presence and bands");
+  expect(configured_capture.view.presence && configured_capture.view.distance_cm == 80,
+         "raw USB presence and distance remain truthful outside gate");
+  settings.max = 0;
+  settings.split_cm = 100;
+  configured.mwcp_apply_range(settings);
+  push_basic(configured, 2, 0, 0, 80, 40);
+  expect(enhanced.state && near.state && !far.state, "zero upper gate and new split apply");
+  settings.min = 90;
+  configured.mwcp_apply_range(settings);
+  push_basic(configured, 2, 0, 0, 80, 40);
+  expect(!enhanced.state && !near.state, "minimum range gate applies");
 
   if (failures) {
     std::printf("%d failed\n", failures);
