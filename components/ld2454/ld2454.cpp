@@ -1,10 +1,21 @@
 #include "ld2454.h"
 #include "esphome/core/log.h"
 
+#include <cstdio>
+#include <cstring>
+
 namespace esphome {
 namespace ld2454 {
 
 static const char *const TAG = "ld2454";
+
+void LD2454Component::set_radar_firmware_version_(const char *version) {
+  const char *next = version != nullptr ? version : "";
+  if (std::strcmp(this->radar_fw_version_, next) == 0)
+    return;
+  std::snprintf(this->radar_fw_version_, sizeof(this->radar_fw_version_), "%s", next);
+  this->radar_fw_rev_++;
+}
 
 // UART 静默超时（ms）。超过该时长没有收到任何字节，则认为雷达已离线，
 // 主动把 presence 等状态推回 false，避免永久锁定在 on。
@@ -29,6 +40,10 @@ void LD2454Switch::write_state(bool state) {
 void LD2454Component::setup() {
   ESP_LOGCONFIG(TAG, "LD2454 setup...");
   recompute_rotation_();
+  this->set_radar_firmware_version_("");
+  this->fw_query_enabled_ = true;
+  this->fw_query_attempts_ = 0;
+  this->fw_next_query_ms_ = millis() + 600;
 
   // 强制发送一个结束配置命令，防止因上次 ESP32 崩溃重启导致雷达卡在配置模式（暂停输出数据）
   ESP_LOGI(TAG, "Sending END_CONFIG to recover from potential stuck state...");
@@ -56,8 +71,15 @@ void LD2454Component::loop() {
     diag_last_ms_ = millis();
   }
 
-  this->check_config_timeout_(millis());
-  this->check_uart_stale_(millis());
+  const uint32_t tick_now = millis();
+  this->check_config_timeout_(tick_now);
+  this->check_uart_stale_(tick_now);
+  if (this->fw_query_enabled_ && this->radar_fw_version_[0] == '\0' && this->fw_query_attempts_ < 3 &&
+      this->config_state_ == ConfigState::IDLE && static_cast<int32_t>(tick_now - this->fw_next_query_ms_) >= 0) {
+    this->fw_query_attempts_++;
+    this->fw_next_query_ms_ = tick_now + 2000;
+    this->query_state();
+  }
 }
 
 void LD2454Component::check_uart_stale_(uint32_t now) {
@@ -439,11 +461,26 @@ void LD2454Component::dispatch_cmd_frame_() {
 
   ESP_LOGD(TAG, "CMD ACK: cmd=0x%04X status=%s", ack_cmd, has_status ? (status == 0 ? "OK" : "FAIL") : "N/A");
 
-  // 特殊处理: 固件版本 (0xA001)
-  if (ack_cmd == (CMD_FW_VERSION | 0x0100) && cmd_len_ >= 12 && status == 0) {
-    // cmd_buf[4..5]: 固件类型, cmd_buf[6..7]: 主版本号, cmd_buf[8..11]: 次版本号
-    ESP_LOGI(TAG, "Firmware: V%u.%02u.%02u%02u%02u%02u", cmd_buf_[7], cmd_buf_[6], cmd_buf_[11], cmd_buf_[10],
-             cmd_buf_[9], cmd_buf_[8]);
+  // 特殊处理: 固件版本 (0xA001, 协议 2.2.5: 14B 实帧 V<major>.<minor>.<patch> 或 12B Hi-Link BCD)
+  if (ack_cmd == (CMD_FW_VERSION | 0x0100) && has_status && status == 0) {
+    char version[sizeof(this->radar_fw_version_)]{};
+    if (cmd_len_ == 14) {
+      const uint16_t major = static_cast<uint16_t>(cmd_buf_[8]) | (static_cast<uint16_t>(cmd_buf_[9]) << 8);
+      const uint16_t minor = static_cast<uint16_t>(cmd_buf_[10]) | (static_cast<uint16_t>(cmd_buf_[11]) << 8);
+      const uint16_t patch = static_cast<uint16_t>(cmd_buf_[12]) | (static_cast<uint16_t>(cmd_buf_[13]) << 8);
+      if (mmwave_host::format_fw_triplet(version, sizeof(version), "V", major, minor, patch)) {
+        this->set_radar_firmware_version_(version);
+        ESP_LOGI(TAG, "Firmware: %s", this->radar_fw_version_);
+      }
+    } else if (cmd_len_ == 12) {
+      if (mmwave_host::format_hilink_fw_bcd(version, sizeof(version), cmd_buf_[7], cmd_buf_[6], cmd_buf_[11],
+                                            cmd_buf_[10], cmd_buf_[9], cmd_buf_[8])) {
+        this->set_radar_firmware_version_(version);
+        ESP_LOGI(TAG, "Firmware: %s", this->radar_fw_version_);
+      }
+    } else {
+      ESP_LOGW(TAG, "Unexpected firmware ACK length: %u", static_cast<unsigned>(cmd_len_));
+    }
   }
 
   if (config_state_ == ConfigState::IDLE)

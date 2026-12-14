@@ -196,6 +196,10 @@ class LD2450Component : public Component, public uart::UARTDevice, public esphom
     restart_module();
     return 0;
   }
+  const char *mwcp_radar_firmware_version() const override {
+    return this->radar_fw_version_[0] != '\0' ? this->radar_fw_version_ : nullptr;
+  }
+  uint32_t mwcp_radar_firmware_revision() const override { return this->radar_fw_rev_; }
   void emit_mwcp_(const mwcp_host::MwcpSample &sample) {
     if (mwcp_observer_ != nullptr && !mwcp_applying_)
       mwcp_observer_(sample, mwcp_user_);
@@ -316,7 +320,10 @@ class LD2450Component : public Component, public uart::UARTDevice, public esphom
     send_config_cmd(CMD_BT_SETTING, data, 2);
   }
   /// 重启模块
-  void restart_module() { send_config_cmd(CMD_RESTART, nullptr, 0); }
+  void restart_module() {
+    this->set_radar_firmware_version_("");
+    send_config_cmd(CMD_RESTART, nullptr, 0);
+  }
   /// 恢复出厂设置
   void factory_reset() { send_config_cmd(CMD_FACTORY_RESET, nullptr, 0); }
   /// 查询雷达状态
@@ -406,6 +413,9 @@ class LD2450Component : public Component, public uart::UARTDevice, public esphom
 
   // ── 测试模拟数据状态 ───────────────────────────────────────────────────
   uint32_t mock_active_until_{0};
+  char radar_fw_version_[32]{};
+  uint32_t radar_fw_rev_{0};
+  void set_radar_firmware_version_(const char *version);
 };
 
 }  // namespace ld2450

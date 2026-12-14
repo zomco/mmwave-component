@@ -216,9 +216,9 @@ Requests and responses share the same `code` in the frame header (`kind = 1` for
 | `0x0001` (`1`) | `HELLO` | M | `{client:{name,version}, nonce, protocol:{major,minor_max}, max_payload}` | `{nonce, protocol:{major,minor}, boot_id, session_ttl_ms, limits, identity, cap_revision}` |
 | `0x0002` (`2`) | `PING` | M | `{}` | `{uptime_ms}` |
 | `0x0003` (`3`) | `SESSION_CLOSE` | M | `{}` | `{closed: true}` (closes session after draining response; does not reboot device) |
-| `0x0010` (`16`) | `DEVICE_INFO` | M | `{}` | `{device_id, boot_id, configured_model, dimension, firmware_version, git_sha, release_channel, build_profile, host_protocol, radar_identity}` |
+| `0x0010` (`16`) | `DEVICE_INFO` | M | `{}` | `{device_id, boot_id, configured_model, dimension, firmware_version, git_sha, release_channel, build_profile, host_protocol, radar_identity, radar_firmware_version?}` |
 | `0x0011` (`17`) | `CAPABILITIES_LIST` | M | `{cursor: null \| string}` | `{revision, items: CapabilityItem[], next_cursor}` |
-| `0x0012` (`18`) | `STATUS_GET` | M | `{}` | `{uptime_ms, radar_link, last_radar_frame_ms, config_revision, config_storage, active_jobs, counters}` |
+| `0x0012` (`18`) | `STATUS_GET` | M | `{}` | `{uptime_ms, radar_link, last_radar_frame_ms, config_revision, config_storage, active_jobs, counters, radar_firmware_version?}` |
 | `0x0020` (`32`) | `CONFIG_READ` | M | `{cursor: null \| string}` | `{revision, items: [{key, value}, ...], next_cursor}` |
 | `0x0021` (`33`) | `CONFIG_VALIDATE` | M | `{base_revision, changes}` | `{valid: true, base_revision, restart_required: false}` (side-effect free) |
 | `0x0022` (`34`) | `CONFIG_COMMIT` | M | `{base_revision, op_id, changes}` | `{op_id, revision, persisted: true, restart_required: false}` |

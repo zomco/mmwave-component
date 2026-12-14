@@ -578,6 +578,13 @@
             "null"
           ],
           "minimum": 0
+        },
+        "radar_firmware_version": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "x-maxUtf8Bytes": 64
         }
       },
       "x-open-object": true
@@ -934,6 +941,13 @@
             "null"
           ],
           "minimum": 0
+        },
+        "radar_firmware_version": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "x-maxUtf8Bytes": 64
         }
       },
       "x-open-object": true

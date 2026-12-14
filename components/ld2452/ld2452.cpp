@@ -413,12 +413,7 @@ void LD2452Component::dispatch_cmd_frame_() {
 
   ESP_LOGD(TAG, "CMD ACK: cmd=0x%04X status=%s", ack_cmd, has_status ? (status == 0 ? "OK" : "FAIL") : "N/A");
 
-  // 特殊处理: 固件版本 (0xA001)
-  if (ack_cmd == (CMD_FW_VERSION | 0x0100) && cmd_len_ >= 12 && status == 0) {
-    // cmd_buf[4..5]: 固件类型, cmd_buf[6..7]: 主版本号, cmd_buf[8..11]: 次版本号
-    ESP_LOGI(TAG, "Firmware: V%u.%02u.%02u%02u%02u%02u", cmd_buf_[7], cmd_buf_[6], cmd_buf_[11], cmd_buf_[10],
-             cmd_buf_[9], cmd_buf_[8]);
-  }
+  // Category C (documentation insufficient): do not decode or expose unverified 0x01A0 responses.
 
   // 特殊处理: 追踪模式查询或设置确认 (0x9101, 0x8001, 0x9001)
   if (ack_cmd == (CMD_QUERY_MODE | 0x0100) && cmd_len_ >= 6 && status == 0) {

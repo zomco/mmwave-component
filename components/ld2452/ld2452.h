@@ -295,11 +295,8 @@ class LD2452Component : public Component, public uart::UARTDevice, public esphom
   void restart_module() { send_config_cmd(CMD_RESTART, nullptr, 0); }
   /// 恢复出厂设置
   void factory_reset() { send_config_cmd(CMD_FACTORY_RESET, nullptr, 0); }
-  /// 查询雷达状态（LD2452 无 MAC / 蓝牙查询命令）
-  void query_state() {
-    send_config_cmd(CMD_FW_VERSION, nullptr, 0);
-    send_config_cmd(CMD_QUERY_MODE, nullptr, 0);
-  }
+  /// 查询雷达状态（LD2452 说明书未定义固件版本等命令，不发送猜测的 CMD_FW_VERSION）
+  void query_state() { send_config_cmd(CMD_QUERY_MODE, nullptr, 0); }
   /// 注入测试数据
   void inject_mock_data(const std::string &hex_str);
 

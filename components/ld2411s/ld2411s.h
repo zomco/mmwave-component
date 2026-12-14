@@ -9,6 +9,7 @@
 #include "area_occupancy.h"
 #include "ld2411s_transform.h"
 
+#include <cstdint>
 #include <vector>
 
 namespace esphome {
@@ -17,6 +18,20 @@ namespace ld2411s {
 enum class DataState {
   IDLE,
   READ_DATA,
+};
+
+enum class CmdState : uint8_t {
+  IDLE,
+  HDR2,
+  HDR3,
+  HDR4,
+  LEN_L,
+  LEN_H,
+  DATA,
+  TAIL1,
+  TAIL2,
+  TAIL3,
+  TAIL4,
 };
 
 class LD2411SComponent : public Component, public uart::UARTDevice, public esphome::mmwave_host::MwcpRadar {
@@ -32,6 +47,10 @@ class LD2411SComponent : public Component, public uart::UARTDevice, public espho
     mwcp_observer_ = fn;
     mwcp_user_ = user;
   }
+  const char *mwcp_radar_firmware_version() const override {
+    return this->radar_fw_version_[0] != '\0' ? this->radar_fw_version_ : nullptr;
+  }
+  uint32_t mwcp_radar_firmware_revision() const override { return this->radar_fw_rev_; }
   void mwcp_set_applying(bool applying) override { mwcp_applying_ = applying; }
   void mwcp_apply_install(float x, float y, float z, float yaw, float pitch, float roll) override {
     set_radar_x(x);
@@ -118,7 +137,29 @@ class LD2411SComponent : public Component, public uart::UARTDevice, public espho
   void set_in_boundary_sensor(binary_sensor::BinarySensor *s) { this->in_boundary_sensor_ = s; }
 
  protected:
+  enum class BootPhase : uint8_t {
+    kIdle,
+    kWaitReady,
+    kWaitEnable,
+    kWaitFirmware,
+    kWaitEnd,
+    kWaitCleanup,
+    kDone,
+    kFailed,
+  };
+  static constexpr size_t CMD_MAX_DATA_LEN = 64;
+
+  void process_byte_(uint8_t byte);
   void process_packet_();
+  void handle_cmd_frame_();
+  void send_cmd_(uint16_t cmd_word, const uint8_t *data, uint16_t len);
+  void start_cleanup_(uint32_t now);
+  void service_boot_(uint32_t now);
+  bool is_config_busy_() const {
+    return this->boot_phase_ == BootPhase::kWaitEnable || this->boot_phase_ == BootPhase::kWaitFirmware ||
+           this->boot_phase_ == BootPhase::kWaitEnd || this->boot_phase_ == BootPhase::kWaitCleanup;
+  }
+  void set_radar_firmware_version_(const char *version);
   void publish_areas_();
 
   sensor::Sensor *distance_sensor_{nullptr};
@@ -141,6 +182,20 @@ class LD2411SComponent : public Component, public uart::UARTDevice, public espho
   uint32_t last_rx_ms_{0};
   uint32_t last_publish_ms_{0};
   uint32_t mock_active_until_{0};
+  CmdState cmd_state_{CmdState::IDLE};
+  uint16_t cmd_data_len_{0};
+  uint16_t cmd_data_idx_{0};
+  uint8_t cmd_buf_[CMD_MAX_DATA_LEN]{};
+  BootPhase boot_phase_{BootPhase::kIdle};
+  uint32_t boot_started_ms_{0};
+  uint32_t boot_deadline_ms_{0};
+  uint8_t boot_tries_{0};
+  bool data_frame_seen_{false};
+  bool boot_ack_seen_{false};
+  uint16_t boot_ack_word_{0};
+  bool boot_ack_ok_{false};
+  char radar_fw_version_[32]{};
+  uint32_t radar_fw_rev_{0};
 };
 
 }  // namespace ld2411s

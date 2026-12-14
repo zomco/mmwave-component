@@ -43,6 +43,10 @@ class LD2453Component : public Component, public uart::UARTDevice, public esphom
     mwcp_observer_ = fn;
     mwcp_user_ = user;
   }
+  const char *mwcp_radar_firmware_version() const override {
+    return this->radar_fw_version_[0] != '\0' ? this->radar_fw_version_ : nullptr;
+  }
+  uint32_t mwcp_radar_firmware_revision() const override { return this->radar_fw_rev_; }
   void mwcp_set_applying(bool applying) override { mwcp_applying_ = applying; }
   void mwcp_apply_install(float x, float y, float z, float yaw, float pitch, float roll) override {
     set_radar_x(x);
@@ -165,10 +169,18 @@ class LD2453Component : public Component, public uart::UARTDevice, public esphom
   // ── Configuration Commands ──
   void set_tracking_mode(uint8_t mode);  // 1 = Single, 2 = Multi
   void query_parameters();
+  void query_firmware_version();
   void factory_reset();
   void restart_module();
 
  protected:
+  enum class ConfigState : uint8_t { IDLE, ENABLE, COMMAND, END };
+  struct QueuedCmd {
+    uint16_t cmd{0};
+    uint8_t data[16]{};
+    uint8_t len{0};
+  };
+
   void process_byte_(uint8_t byte);
   void process_packet_();
   void publish_target_frame_();
@@ -182,8 +194,13 @@ class LD2453Component : public Component, public uart::UARTDevice, public esphom
   void update_presence_();
   void publish_areas_();
   void process_ack_();
+  void send_raw_cmd_(uint16_t command, const uint8_t *command_value, uint8_t command_value_len);
   void send_command_(uint16_t command, const uint8_t *command_value, uint8_t command_value_len);
+  void finish_config_();
+  void check_config_timeout_(uint32_t now);
+  void start_next_queued_cmd_(uint32_t now);
   void handle_ack_data_(uint16_t command, uint16_t status, const uint8_t *data, uint8_t data_len);
+  void set_radar_firmware_version_(const char *version);
   int16_t decode_value_(uint8_t low, uint8_t high);
 
   uint32_t mock_active_until_{0};
@@ -196,6 +213,17 @@ class LD2453Component : public Component, public uart::UARTDevice, public esphom
   uint32_t last_frame_publish_ms_{0};
   uint32_t frame_id_{0};
   bool config_mode_{false};
+  ConfigState config_state_{ConfigState::IDLE};
+  uint32_t config_sent_ms_{0};
+  uint16_t pending_cmd_{0};
+  uint8_t pending_data_[16]{};
+  uint8_t pending_len_{0};
+  std::vector<QueuedCmd> cmd_queue_;
+  bool fw_query_enabled_{false};
+  uint8_t fw_query_attempts_{0};
+  uint32_t fw_next_query_ms_{0};
+  char radar_fw_version_[32]{};
+  uint32_t radar_fw_rev_{0};
   bool boundary_gates_presence_{true};
   /// 见 update_presence_：模组会在相邻帧之间丢掉边缘目标，没有迟滞的话
   /// presence 会以数赫兹的频率抖动。

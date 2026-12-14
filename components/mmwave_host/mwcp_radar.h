@@ -4,8 +4,70 @@
 
 #include "mwcp_service.h"
 
+#include <cctype>
+#include <cstdio>
+#include <cstring>
+
 namespace esphome {
 namespace mmwave_host {
+
+/// Format Hi-Link 8-byte 0x00A0 version payload (2B major + 4B minor BCD bytes).
+inline bool format_hilink_fw_bcd(char *out, size_t cap, uint8_t major_hi, uint8_t major_lo, uint8_t m3, uint8_t m2,
+                                 uint8_t m1, uint8_t m0) {
+  if (out == nullptr || cap == 0)
+    return false;
+  const int n = std::snprintf(out, cap, "V%X.%02X.%02X%02X%02X%02X", major_hi, major_lo, m3, m2, m1, m0);
+  if (n <= 0 || static_cast<size_t>(n) >= cap) {
+    out[0] = '\0';
+    return false;
+  }
+  return true;
+}
+
+/// Format major.minor.patch numeric version (e.g. "V1.1.0" or "4.2.3").
+inline bool format_fw_triplet(char *out, size_t cap, const char *prefix, uint16_t major, uint16_t minor,
+                              uint16_t patch) {
+  if (out == nullptr || cap == 0)
+    return false;
+  const int n = std::snprintf(out, cap, "%s%u.%u.%u", prefix != nullptr ? prefix : "", static_cast<unsigned>(major),
+                              static_cast<unsigned>(minor), static_cast<unsigned>(patch));
+  if (n <= 0 || static_cast<size_t>(n) >= cap) {
+    out[0] = '\0';
+    return false;
+  }
+  return true;
+}
+
+/// Trim ASCII whitespace / trailing NUL from raw payload and accept printable ASCII only.
+inline bool sanitize_ascii_fw(const uint8_t *raw, size_t raw_len, char *out, size_t cap) {
+  if (out == nullptr || cap == 0)
+    return false;
+  out[0] = '\0';
+  if (raw == nullptr || raw_len == 0)
+    return false;
+  size_t len = 0;
+  while (len < raw_len && raw[len] != '\0')
+    len++;
+  auto is_ws = [](uint8_t b) { return b == ' ' || b == '\t' || b == '\r' || b == '\n'; };
+  size_t start = 0;
+  while (start < len && is_ws(raw[start]))
+    start++;
+  size_t end = len;
+  while (end > start && is_ws(raw[end - 1]))
+    end--;
+  if (end <= start)
+    return false;
+  const size_t n = end - start;
+  if (n >= cap)
+    return false;
+  for (size_t i = start; i < end; i++) {
+    if (raw[i] < 0x20 || raw[i] >= 0x7F)
+      return false;
+  }
+  std::memcpy(out, raw + start, n);
+  out[n] = '\0';
+  return true;
+}
 
 /// Model adapter. Session, codec, jobs and storage stay in the host.
 /// A model reports one legal frame through mwcp_set_observer; it does not
@@ -29,6 +91,10 @@ class MwcpRadar {
   virtual bool mwcp_export_legacy(mwcp_host::LegacyInstall *) { return false; }
   /// 0 after the model accepted a reset command. -1 when this model has no reset.
   virtual int mwcp_reset_module() { return -1; }
+  /// Cached radar module firmware version string, or nullptr when unavailable.
+  virtual const char *mwcp_radar_firmware_version() const { return nullptr; }
+  /// Monotonic counter bumped whenever the cached radar firmware version changes.
+  virtual uint32_t mwcp_radar_firmware_revision() const { return 0; }
 };
 
 }  // namespace mmwave_host

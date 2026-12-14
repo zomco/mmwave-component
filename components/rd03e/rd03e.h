@@ -90,6 +90,10 @@ class RD03EComponent : public Component, public uart::UARTDevice, public esphome
     mwcp_observer_ = fn;
     mwcp_user_ = user;
   }
+  const char *mwcp_radar_firmware_version() const override {
+    return this->radar_fw_version_[0] != '\0' ? this->radar_fw_version_ : nullptr;
+  }
+  uint32_t mwcp_radar_firmware_revision() const override { return this->radar_fw_rev_; }
   void mwcp_set_applying(bool applying) override { mwcp_applying_ = applying; }
   void mwcp_apply_install(float x, float y, float z, float yaw, float pitch, float roll) override {
     set_radar_x(x);
@@ -192,6 +196,26 @@ class RD03EComponent : public Component, public uart::UARTDevice, public esphome
   void inject_mock_data(const std::string &hex_str);
 
  protected:
+  enum class BootPhase : uint8_t {
+    kIdle,
+    kWaitReady,
+    kWaitEnable,
+    kWaitFirmware,
+    kWaitEnd,
+    kWaitCleanup,
+    kDone,
+    kFailed,
+  };
+
+  void start_cleanup_(uint32_t now);
+  void service_boot_(uint32_t now);
+  uint16_t expected_boot_ack_word_() const;
+  bool is_config_busy_() const {
+    return this->boot_phase_ == BootPhase::kWaitEnable || this->boot_phase_ == BootPhase::kWaitFirmware ||
+           this->boot_phase_ == BootPhase::kWaitEnd || this->boot_phase_ == BootPhase::kWaitCleanup;
+  }
+  void set_radar_firmware_version_(const char *version);
+
   void process_byte_(uint8_t byte);
   void handle_data_frame_();
   void handle_cmd_frame_();
@@ -219,6 +243,16 @@ class RD03EComponent : public Component, public uart::UARTDevice, public esphome
   uint32_t last_publish_ms_{0};
   uint32_t mock_active_until_{0};
   bool boundary_gates_presence_{true};
+  BootPhase boot_phase_{BootPhase::kIdle};
+  uint32_t boot_started_ms_{0};
+  uint32_t boot_deadline_ms_{0};
+  uint8_t boot_tries_{0};
+  bool data_frame_seen_{false};
+  bool boot_ack_seen_{false};
+  uint16_t boot_ack_word_{0};
+  bool boot_ack_ok_{false};
+  char radar_fw_version_[32]{};
+  uint32_t radar_fw_rev_{0};
 
   CalibrationParams cal_;
 

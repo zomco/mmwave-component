@@ -1,9 +1,25 @@
 #include "ld2453.h"
 
+#include <cstdio>
+#include <cstring>
+
 namespace esphome {
 namespace ld2453 {
 
 static const char *const TAG = "ld2453";
+static constexpr uint16_t CMD_ENABLE_CONFIG = 0x00FF;
+static constexpr uint16_t CMD_END_CONFIG = 0x00FE;
+static constexpr uint16_t CMD_FW_VERSION = 0x00A0;
+static constexpr uint32_t CONFIG_TIMEOUT_MS = 1500;
+static constexpr uint8_t FW_MAX_ATTEMPTS = 3;
+
+void LD2453Component::set_radar_firmware_version_(const char *version) {
+  const char *next = version != nullptr ? version : "";
+  if (std::strcmp(this->radar_fw_version_, next) == 0)
+    return;
+  std::snprintf(this->radar_fw_version_, sizeof(this->radar_fw_version_), "%s", next);
+  this->radar_fw_rev_++;
+}
 
 // 连续这么久解析不出一个数据帧，就认为链路不可信。模组固定 10 帧/秒上报，
 // 所以 1 秒相当于连丢 10 帧。
@@ -12,6 +28,12 @@ static const uint32_t FRAME_STALE_TIMEOUT_MS = 1000;
 void LD2453Component::setup() {
   ESP_LOGCONFIG(TAG, "Setting up LD2453 Component...");
   this->rx_buffer_.reserve(64);
+  this->set_radar_firmware_version_("");
+  this->config_state_ = ConfigState::IDLE;
+  this->cmd_queue_.clear();
+  this->fw_query_enabled_ = true;
+  this->fw_query_attempts_ = 0;
+  this->fw_next_query_ms_ = millis() + 600;
 }
 
 void LD2453Component::dump_config() {
@@ -67,6 +89,15 @@ void LD2453Component::loop() {
   // had been published.
   this->check_stale_();
   this->update_presence_();
+  const uint32_t tick_now = millis();
+  this->check_config_timeout_(tick_now);
+  if (this->fw_query_enabled_ && this->radar_fw_version_[0] == '\0' && this->fw_query_attempts_ < FW_MAX_ATTEMPTS &&
+      this->config_state_ == ConfigState::IDLE && this->cmd_queue_.empty() &&
+      static_cast<int32_t>(tick_now - this->fw_next_query_ms_) >= 0) {
+    this->fw_query_attempts_++;
+    this->fw_next_query_ms_ = tick_now + 2000;
+    this->query_firmware_version();
+  }
 }
 
 /**
@@ -160,15 +191,10 @@ void LD2453Component::inject_mock_data(const std::string &data) {
   this->rx_buffer_.clear();
 }
 
-void LD2453Component::send_command_(uint16_t command, const uint8_t *command_value, uint8_t command_value_len) {
-  // Enable config
-  uint8_t enable_cmd[] = {0xFD, 0xFC, 0xFB, 0xFA, 0x04, 0x00, 0xFF, 0x00, 0x01, 0x00, 0x04, 0x03, 0x02, 0x01};
-  this->write_array(enable_cmd, sizeof(enable_cmd));
-  delay(50);
-
-  // Send command
-  uint16_t len = 2 + command_value_len;
+void LD2453Component::send_raw_cmd_(uint16_t command, const uint8_t *command_value, uint8_t command_value_len) {
+  const uint16_t len = static_cast<uint16_t>(2 + command_value_len);
   std::vector<uint8_t> cmd;
+  cmd.reserve(10 + command_value_len);
   cmd.push_back(0xFD);
   cmd.push_back(0xFC);
   cmd.push_back(0xFB);
@@ -185,12 +211,62 @@ void LD2453Component::send_command_(uint16_t command, const uint8_t *command_val
   cmd.push_back(0x02);
   cmd.push_back(0x01);
   this->write_array(cmd.data(), cmd.size());
-  delay(50);
+}
 
-  // Disable config
-  uint8_t disable_cmd[] = {0xFD, 0xFC, 0xFB, 0xFA, 0x02, 0x00, 0xFE, 0x00, 0x04, 0x03, 0x02, 0x01};
-  this->write_array(disable_cmd, sizeof(disable_cmd));
-  delay(50);
+void LD2453Component::start_next_queued_cmd_(uint32_t now) {
+  if (this->config_state_ != ConfigState::IDLE || this->cmd_queue_.empty())
+    return;
+  const QueuedCmd next = this->cmd_queue_.front();
+  this->cmd_queue_.erase(this->cmd_queue_.begin());
+  this->pending_cmd_ = next.cmd;
+  this->pending_len_ = next.len;
+  for (uint8_t i = 0; i < next.len; i++)
+    this->pending_data_[i] = next.data[i];
+  const uint8_t enable_val[2] = {0x01, 0x00};
+  this->config_state_ = ConfigState::ENABLE;
+  this->config_sent_ms_ = now;
+  this->send_raw_cmd_(CMD_ENABLE_CONFIG, enable_val, sizeof(enable_val));
+}
+
+void LD2453Component::finish_config_() {
+  this->config_state_ = ConfigState::END;
+  this->config_sent_ms_ = millis();
+  this->send_raw_cmd_(CMD_END_CONFIG, nullptr, 0);
+}
+
+void LD2453Component::check_config_timeout_(uint32_t now) {
+  if (this->config_state_ == ConfigState::IDLE) {
+    this->start_next_queued_cmd_(now);
+    return;
+  }
+  if (now - this->config_sent_ms_ < CONFIG_TIMEOUT_MS)
+    return;
+  ESP_LOGW(TAG, "Configuration ACK timeout: command=0x%04X stage=%u", this->pending_cmd_,
+           static_cast<unsigned>(this->config_state_));
+  if (this->config_state_ == ConfigState::END) {
+    this->config_state_ = ConfigState::IDLE;
+    this->start_next_queued_cmd_(now);
+  } else {
+    this->finish_config_();
+  }
+}
+
+void LD2453Component::send_command_(uint16_t command, const uint8_t *command_value, uint8_t command_value_len) {
+  if (command_value_len > sizeof(this->pending_data_) || (command_value_len > 0 && command_value == nullptr)) {
+    ESP_LOGW(TAG, "Invalid configuration payload for 0x%04X", command);
+    return;
+  }
+  if (this->cmd_queue_.size() >= 4) {
+    ESP_LOGW(TAG, "Configuration queue full; command 0x%04X dropped", command);
+    return;
+  }
+  QueuedCmd item;
+  item.cmd = command;
+  item.len = command_value_len;
+  for (uint8_t i = 0; i < command_value_len; i++)
+    item.data[i] = command_value[i];
+  this->cmd_queue_.push_back(item);
+  this->start_next_queued_cmd_(millis());
 }
 
 void LD2453Component::set_tracking_mode(uint8_t mode) {
@@ -201,12 +277,17 @@ void LD2453Component::set_tracking_mode(uint8_t mode) {
 
 void LD2453Component::query_parameters() { this->send_command_(0x0091, nullptr, 0); }
 
+void LD2453Component::query_firmware_version() { this->send_command_(CMD_FW_VERSION, nullptr, 0); }
+
 void LD2453Component::factory_reset() {
   this->send_command_(0x00A2, nullptr, 0);
   ESP_LOGI(TAG, "Factory reset sent");
 }
 
 void LD2453Component::restart_module() {
+  this->set_radar_firmware_version_("");
+  this->fw_query_attempts_ = 0;
+  this->fw_next_query_ms_ = millis() + 2000;
   this->send_command_(0x00A3, nullptr, 0);
   ESP_LOGI(TAG, "Restart sent");
 }
@@ -214,14 +295,16 @@ void LD2453Component::restart_module() {
 void LD2453Component::process_ack_() {
   if (this->rx_buffer_.size() < 10)
     return;
+  uint16_t total_len = (uint16_t(this->rx_buffer_[5]) << 8) | this->rx_buffer_[4];
+  if (total_len < 4 || this->rx_buffer_.size() < static_cast<size_t>(6 + total_len + 4))
+    return;
   uint16_t command = (uint16_t(this->rx_buffer_[7]) << 8) | this->rx_buffer_[6];
   uint16_t status = (uint16_t(this->rx_buffer_[9]) << 8) | this->rx_buffer_[8];
 
   uint8_t data_len = 0;
   const uint8_t *data = nullptr;
-  uint16_t total_len = (uint16_t(this->rx_buffer_[5]) << 8) | this->rx_buffer_[4];
   if (total_len > 4) {
-    data_len = total_len - 4;
+    data_len = static_cast<uint8_t>(total_len - 4);
     data = &this->rx_buffer_[10];
   }
 
@@ -232,58 +315,108 @@ void LD2453Component::handle_ack_data_(uint16_t command, uint16_t status, const 
   ESP_LOGD(TAG, "Received ACK for command 0x%04X, status: 0x%04X", command, status);
   if (status != 0) {
     ESP_LOGW(TAG, "Command 0x%04X failed!", command);
+    if (this->config_state_ == ConfigState::END) {
+      this->config_state_ = ConfigState::IDLE;
+      this->start_next_queued_cmd_(millis());
+    } else if (this->config_state_ != ConfigState::IDLE) {
+      this->finish_config_();
+    }
     return;
   }
-  // 协议 2.1.2 表 5：ACK 帧里的命令字是"发送命令字 | 0x0100"，
-  // 所以查询追踪模式（0x0091）的回包带的是 0x0191。原先比较 0x0091 永远不成立，
-  // query_parameters() 因此从来没有打印过结果。
-  if (command == 0x0191 && data_len >= 2) {
+
+  // 协议 2.1.2 表 5：ACK 帧里的命令字是“发送命令字 | 0x0100”
+  if (command == (CMD_FW_VERSION | 0x0100)) {
+    // 2.2.6 表页7实帧: total_len=14 -> data_len=10 (fw_type[2] + reserved[2] + major[2] + minor[2] + patch[2] ->
+    // V1.1.0) 文档文字版若按 Hi-Link BCD 输出则为 total_len=12 -> data_len=8
+    char version[sizeof(this->radar_fw_version_)]{};
+    if (data_len == 10 && data != nullptr) {
+      const uint16_t major = static_cast<uint16_t>(data[4]) | (static_cast<uint16_t>(data[5]) << 8);
+      const uint16_t minor = static_cast<uint16_t>(data[6]) | (static_cast<uint16_t>(data[7]) << 8);
+      const uint16_t patch = static_cast<uint16_t>(data[8]) | (static_cast<uint16_t>(data[9]) << 8);
+      if (mmwave_host::format_fw_triplet(version, sizeof(version), "V", major, minor, patch)) {
+        this->set_radar_firmware_version_(version);
+        ESP_LOGI(TAG, "Radar firmware: %s", this->radar_fw_version_);
+      }
+    } else if (data_len == 8 && data != nullptr) {
+      if (mmwave_host::format_hilink_fw_bcd(version, sizeof(version), data[3], data[2], data[7], data[6], data[5],
+                                            data[4])) {
+        this->set_radar_firmware_version_(version);
+        ESP_LOGI(TAG, "Radar firmware: %s", this->radar_fw_version_);
+      }
+    } else {
+      ESP_LOGW(TAG, "Unexpected firmware ACK length: data_len=%u", static_cast<unsigned>(data_len));
+    }
+  } else if (command == 0x0191 && data_len >= 2 && data != nullptr) {
     uint16_t mode = (uint16_t(data[1]) << 8) | data[0];
     ESP_LOGI(TAG, "Current Tracking Mode: %s", mode == 1 ? "Single Target" : "Multi Target");
+  }
+
+  if (this->config_state_ == ConfigState::IDLE)
+    return;
+  const uint16_t expected = this->config_state_ == ConfigState::ENABLE
+                                ? CMD_ENABLE_CONFIG
+                                : (this->config_state_ == ConfigState::END ? CMD_END_CONFIG : this->pending_cmd_);
+  if (command != (expected | 0x0100))
+    return;
+  if (this->config_state_ == ConfigState::END) {
+    this->config_state_ = ConfigState::IDLE;
+    this->start_next_queued_cmd_(millis());
+  } else if (this->config_state_ == ConfigState::ENABLE) {
+    this->config_state_ = ConfigState::COMMAND;
+    this->config_sent_ms_ = millis();
+    this->send_raw_cmd_(this->pending_cmd_, this->pending_data_, this->pending_len_);
+  } else if (this->config_state_ == ConfigState::COMMAND) {
+    this->finish_config_();
   }
 }
 
 void LD2453Component::process_byte_(uint8_t byte) {
   this->rx_buffer_.push_back(byte);
 
-  if (this->rx_buffer_.size() >= 30) {
-    if (this->rx_buffer_[0] == 0xAA && this->rx_buffer_[1] == 0xFF && this->rx_buffer_[2] == 0x03 &&
-        this->rx_buffer_[3] == 0x00 && this->rx_buffer_[28] == 0x55 && this->rx_buffer_[29] == 0xCC) {
-      this->process_packet_();
-      this->rx_buffer_.clear();
-    } else if (this->rx_buffer_[0] == 0xFD && this->rx_buffer_[1] == 0xFC && this->rx_buffer_[2] == 0xFB &&
-               this->rx_buffer_[3] == 0xFA) {
-      size_t tail_idx = 0;
-      for (size_t i = 4; i < this->rx_buffer_.size() - 3; i++) {
-        if (this->rx_buffer_[i] == 0x04 && this->rx_buffer_[i + 1] == 0x03 && this->rx_buffer_[i + 2] == 0x02 &&
-            this->rx_buffer_[i + 3] == 0x01) {
-          tail_idx = i;
-          break;
-        }
+  while (!this->rx_buffer_.empty()) {
+    const uint8_t b0 = this->rx_buffer_[0];
+    if (b0 == 0xAA) {
+      if (this->rx_buffer_.size() < 4)
+        break;
+      if (this->rx_buffer_[1] != 0xFF || this->rx_buffer_[2] != 0x03 || this->rx_buffer_[3] != 0x00) {
+        this->rx_buffer_.erase(this->rx_buffer_.begin());
+        continue;
       }
-      if (tail_idx > 0) {
+      if (this->rx_buffer_.size() < 30)
+        break;
+      if (this->rx_buffer_[28] == 0x55 && this->rx_buffer_[29] == 0xCC) {
+        this->process_packet_();
+        this->rx_buffer_.erase(this->rx_buffer_.begin(), this->rx_buffer_.begin() + 30);
+      } else {
+        this->rx_buffer_.erase(this->rx_buffer_.begin());
+      }
+    } else if (b0 == 0xFD) {
+      if (this->rx_buffer_.size() < 4)
+        break;
+      if (this->rx_buffer_[1] != 0xFC || this->rx_buffer_[2] != 0xFB || this->rx_buffer_[3] != 0xFA) {
+        this->rx_buffer_.erase(this->rx_buffer_.begin());
+        continue;
+      }
+      if (this->rx_buffer_.size() < 6)
+        break;
+      const uint16_t total_len =
+          static_cast<uint16_t>(this->rx_buffer_[4]) | (static_cast<uint16_t>(this->rx_buffer_[5]) << 8);
+      if (total_len < 4 || total_len > 64) {
+        this->rx_buffer_.erase(this->rx_buffer_.begin());
+        continue;
+      }
+      const size_t frame_bytes = static_cast<size_t>(6 + total_len + 4);
+      if (this->rx_buffer_.size() < frame_bytes)
+        break;
+      if (this->rx_buffer_[6 + total_len] == 0x04 && this->rx_buffer_[7 + total_len] == 0x03 &&
+          this->rx_buffer_[8 + total_len] == 0x02 && this->rx_buffer_[9 + total_len] == 0x01) {
         this->process_ack_();
-        this->rx_buffer_.erase(this->rx_buffer_.begin(), this->rx_buffer_.begin() + tail_idx + 4);
-      } else if (this->rx_buffer_.size() > 64) {
+        this->rx_buffer_.erase(this->rx_buffer_.begin(), this->rx_buffer_.begin() + frame_bytes);
+      } else {
         this->rx_buffer_.erase(this->rx_buffer_.begin());
       }
     } else {
-      // Invalid frame, pop first byte and continue
       this->rx_buffer_.erase(this->rx_buffer_.begin());
-    }
-  } else if (this->rx_buffer_.size() >= 10 && this->rx_buffer_[0] == 0xFD && this->rx_buffer_[1] == 0xFC &&
-             this->rx_buffer_[2] == 0xFB && this->rx_buffer_[3] == 0xFA) {
-    size_t tail_idx = 0;
-    for (size_t i = 4; i < this->rx_buffer_.size() - 3; i++) {
-      if (this->rx_buffer_[i] == 0x04 && this->rx_buffer_[i + 1] == 0x03 && this->rx_buffer_[i + 2] == 0x02 &&
-          this->rx_buffer_[i + 3] == 0x01) {
-        tail_idx = i;
-        break;
-      }
-    }
-    if (tail_idx > 0) {
-      this->process_ack_();
-      this->rx_buffer_.erase(this->rx_buffer_.begin(), this->rx_buffer_.begin() + tail_idx + 4);
     }
   }
 }

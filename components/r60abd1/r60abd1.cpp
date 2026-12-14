@@ -2,8 +2,21 @@
 #include "presence_sample.h"
 #include "esphome/core/log.h"
 
+#include <cstdio>
+#include <cstring>
+
 namespace esphome {
 namespace r60abd1 {
+
+static constexpr uint32_t kQueryFirmwareDelayMs = 600;
+
+void R60ABD1Component::set_radar_firmware_version_(const char *version) {
+  const char *next = version != nullptr ? version : "";
+  if (std::strcmp(this->radar_fw_version_, next) == 0)
+    return;
+  std::snprintf(this->radar_fw_version_, sizeof(this->radar_fw_version_), "%s", next);
+  this->radar_fw_rev_++;
+}
 
 static const char *const TAG = "r60abd1";
 
@@ -13,6 +26,11 @@ static const char *const TAG = "r60abd1";
 
 void R60ABD1Component::setup() {
   ESP_LOGCONFIG(TAG, "R60ABD1 setup...");
+  this->boot_ms_ = millis();
+  this->init_ms_ = 0;
+  this->last_fw_query_ms_ = 0;
+  this->fw_query_attempts_ = 0;
+  this->set_radar_firmware_version_("");
   // 查询初始化状态；收到 0x05/0x01 后再发启用命令，避免模组未就绪时丢命令
   query_init_state();
 }
@@ -35,6 +53,16 @@ void R60ABD1Component::loop() {
   presence_refresh_.applying = host_applying_;
   if (presence_refresh_poll(presence_refresh_, now) == kPresenceRefreshSend)
     query_presence();
+  // Bounded fallback firmware query (manual V3.4 §8.2: 0x02 0xA4 0x0F).
+  // Stops once a valid firmware version arrives or after 3 attempts.
+  if (this->radar_fw_version_[0] == '\0' && this->fw_query_attempts_ < 3 && !this->host_applying_) {
+    const bool ready = this->initialized_ ? (now - this->init_ms_ >= 1200) : (now - this->boot_ms_ >= 1500);
+    if (ready && (this->last_fw_query_ms_ == 0 || now - this->last_fw_query_ms_ >= 2000)) {
+      this->fw_query_attempts_++;
+      this->last_fw_query_ms_ = now;
+      this->query_firmware_version();
+    }
+  }
   // Presence watchdog - clear presence if no data for 1000ms.
   if (now - this->last_rx_ms_ > 1000) {
     if (this->presence_sensor_ != nullptr && this->presence_sensor_->state) {
@@ -221,6 +249,15 @@ void R60ABD1Component::dispatch_frame_() {
       if (data_len_ > 0 && data_len_ < MAX_DATA_LEN) {
         rx_buf_[data_len_] = '\0';
         ESP_LOGI(TAG, "Product info (cmd=0x%02X): %s", cmd_, reinterpret_cast<const char *>(rx_buf_));
+        // Only cmd=0x04 (proactive upload) and cmd=0xA4 (firmware query) carry
+        // firmware version ASCII string (V3.4 §8.1-8.2). 0x01/0x02/0x03 are
+        // product model/ID/hardware model and must not overwrite radar firmware.
+        if (cmd_ == 0x04 || cmd_ == 0xA4) {
+          char version[sizeof(this->radar_fw_version_)]{};
+          if (mmwave_host::sanitize_ascii_fw(rx_buf_, data_len_, version, sizeof(version))) {
+            this->set_radar_firmware_version_(version);
+          }
+        }
       }
       break;
     default:
@@ -245,6 +282,7 @@ void R60ABD1Component::handle_work_state_frame_() {
 
   if (done && !initialized_) {
     initialized_ = true;
+    this->init_ms_ = millis();
     ESP_LOGI(TAG, "R60ABD1 initialized, enabling all monitoring");
 
     // 使用非阻塞的 set_timeout 代替 delay，避免阻塞串口接收导致丢包
@@ -258,6 +296,13 @@ void R60ABD1Component::handle_work_state_frame_() {
     this->set_timeout("init_1q", kQueryPresenceDelayMs, [this]() {
       this->query_presence();
       presence_refresh_note_startup(this->presence_refresh_, millis());
+    });
+    this->set_timeout("init_fw", kQueryFirmwareDelayMs, [this]() {
+      if (this->radar_fw_version_[0] == '\0' && this->fw_query_attempts_ < 3 && !this->host_applying_) {
+        this->fw_query_attempts_++;
+        this->last_fw_query_ms_ = millis();
+        this->query_firmware_version();
+      }
     });
   }
 }

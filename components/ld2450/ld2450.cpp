@@ -1,12 +1,21 @@
 #include "ld2450.h"
 #include "esphome/core/log.h"
 
+#include <cstdio>
 #include <cstring>  // std::memcmp, used by the MAC/bluetooth ACK handling
 
 namespace esphome {
 namespace ld2450 {
 
 static const char *const TAG = "ld2450";
+
+void LD2450Component::set_radar_firmware_version_(const char *version) {
+  const char *next = version != nullptr ? version : "";
+  if (std::strcmp(this->radar_fw_version_, next) == 0)
+    return;
+  std::snprintf(this->radar_fw_version_, sizeof(this->radar_fw_version_), "%s", next);
+  this->radar_fw_rev_++;
+}
 
 // UART 静默超时（ms）。超过该时长没有收到任何字节，则认为雷达已离线，
 // 主动把 presence 等状态推回 false，避免永久锁定在 on。
@@ -33,6 +42,7 @@ void LD2450Switch::write_state(bool state) {
 void LD2450Component::setup() {
   ESP_LOGCONFIG(TAG, "LD2450 setup...");
   recompute_rotation_();
+  this->set_radar_firmware_version_("");
   // 延迟 1 秒后查询设备状态，确保雷达启动完毕
   this->set_timeout(1000, [this]() {
     this->query_state();
@@ -46,6 +56,10 @@ void LD2450Component::setup() {
     } else {
       this->set_timeout("zone_query", 500, [this]() { this->query_zone_config(); });
     }
+    this->set_timeout("fw_retry", 2000, [this]() {
+      if (this->radar_fw_version_[0] == '\0')
+        this->send_config_cmd(CMD_FW_VERSION, nullptr, 0);
+    });
   });
 }
 
@@ -464,11 +478,18 @@ void LD2450Component::dispatch_cmd_frame_() {
 
   ESP_LOGD(TAG, "CMD ACK: cmd=0x%04X status=%s", ack_cmd, has_status ? (status == 0 ? "OK" : "FAIL") : "N/A");
 
-  // 特殊处理: 固件版本 (0xA001)
-  if (ack_cmd == (CMD_FW_VERSION | 0x0100) && cmd_len_ >= 12 && status == 0) {
-    // cmd_buf[4..5]: 固件类型, cmd_buf[6..7]: 主版本号, cmd_buf[8..11]: 次版本号
-    ESP_LOGI(TAG, "Firmware: V%u.%02u.%02u%02u%02u%02u", cmd_buf_[7], cmd_buf_[6], cmd_buf_[11], cmd_buf_[10],
-             cmd_buf_[9], cmd_buf_[8]);
+  // 特殊处理: 固件版本 (0xA001, 协议 2.2.6: cmd_len=12, BCD 十六进制编码)
+  if (ack_cmd == (CMD_FW_VERSION | 0x0100) && status == 0) {
+    if (cmd_len_ == 12) {
+      char version[sizeof(this->radar_fw_version_)]{};
+      if (mmwave_host::format_hilink_fw_bcd(version, sizeof(version), cmd_buf_[7], cmd_buf_[6], cmd_buf_[11],
+                                            cmd_buf_[10], cmd_buf_[9], cmd_buf_[8])) {
+        this->set_radar_firmware_version_(version);
+        ESP_LOGI(TAG, "Firmware: %s", this->radar_fw_version_);
+      }
+    } else {
+      ESP_LOGW(TAG, "Invalid firmware ACK length: %u", static_cast<unsigned>(cmd_len_));
+    }
   }
 
   // 特殊处理: 追踪模式查询或设置确认 (0x9101, 0x8001, 0x9001)

@@ -77,6 +77,10 @@ class LD2410BComponent : public Component, public uart::UARTDevice, public espho
     restart_module();
     return 0;
   }
+  const char *mwcp_radar_firmware_version() const override {
+    return radar_fw_version_[0] ? radar_fw_version_ : nullptr;
+  }
+  uint32_t mwcp_radar_firmware_revision() const override { return radar_fw_rev_; }
   void emit_mwcp_(const mwcp_host::MwcpSample &sample) {
     if (mwcp_observer_ != nullptr && !mwcp_applying_)
       mwcp_observer_(sample, mwcp_user_);
@@ -277,6 +281,11 @@ class LD2410BComponent : public Component, public uart::UARTDevice, public espho
   CommandPhase command_phase_{CommandPhase::IDLE};
   uint32_t command_next_ms_{0};
   uint32_t config_session_until_{0};
+  char radar_fw_version_[32]{};
+  uint32_t radar_fw_rev_{0};
+  uint8_t fw_query_attempts_{0};
+  bool fw_retry_scheduled_{false};
+  void set_radar_firmware_version_(const char *version);
 };
 
 }  // namespace ld2410b

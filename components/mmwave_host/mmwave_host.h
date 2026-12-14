@@ -113,6 +113,7 @@ class MwcpHost : public Component {
   char saved_ssid_[33]{};
   char saved_pass_[65]{};
   bool in_log_{false};
+  uint32_t last_radar_fw_rev_{0};
 };
 
 }  // namespace mmwave_host

@@ -50,6 +50,10 @@ class ld2412Component : public Component, public uart::UARTDevice, public esphom
     set_area_clear_ms(static_cast<uint32_t>(range.clear_s * 1000.f + 0.5f));
     set_area_pass_speed(range.pass_speed_cm_s);
   }
+  const char *mwcp_radar_firmware_version() const override {
+    return this->radar_fw_version_[0] != '\0' ? this->radar_fw_version_ : nullptr;
+  }
+  uint32_t mwcp_radar_firmware_revision() const override { return this->radar_fw_rev_; }
   bool mwcp_export_legacy(mwcp_host::LegacyInstall *out) override {
     if (!out)
       return false;
@@ -165,6 +169,7 @@ class ld2412Component : public Component, public uart::UARTDevice, public esphom
     kIdle,
     kWaitReady,
     kWaitEnable,
+    kWaitFirmware,
     kWaitEngineering,
     kWaitEnd,
     kWaitCleanup,
@@ -180,6 +185,9 @@ class ld2412Component : public Component, public uart::UARTDevice, public esphom
   bool boot_ack_ok_{false};
   bool data_frame_seen_{false};
   bool engineering_mode_{false};
+  char radar_fw_version_[32]{};
+  uint32_t radar_fw_rev_{0};
+  void set_radar_firmware_version_(const char *version);
   // Bounded recovery for a module that stopped reporting: a module left in
   // config mode reports nothing, and end-config is the documented way out.
   bool recovery_sent_{false};

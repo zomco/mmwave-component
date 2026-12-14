@@ -931,8 +931,63 @@ static void test_range_configuration() {
   expect(saw_min && saw_max && saw_split && saw_last, "range capabilities all reachable across pages");
 }
 
+void test_radar_firmware_version_transport() {
+  mwcp_host::Service svc;
+  mwcp_host::Identity id = ident();
+  svc.begin(id, "11223344556677889900aabbccddeeff");
+  mwcp_host::RadarView radar{};
+  svc.set_radar(&radar);
+
+  char out[2048];
+  uint32_t sid = 0;
+  bool sent = false;
+  expect(hello(svc, out, sizeof(out), &sid), "fw hello");
+  call(svc, 1000, sid, 10, 0x0030, "{\"streams\":[{\"id\":\"status\",\"max_rate_hz\":10}]}", out, sizeof(out), &sid,
+       &sent);
+  expect(sent, "fw subscribe status");
+
+  call(svc, 1050, sid, 11, 0x0010, "{}", out, sizeof(out), &sid, &sent);
+  expect(sent && std::strstr(out, "\"radar_firmware_version\":null") != nullptr,
+         "DEVICE_INFO emits null before radar version is read");
+  expect(std::strstr(out, "\"firmware_version\":\"g2\"") != nullptr,
+         "host firmware_version stays distinct when radar FW is unknown");
+  call(svc, 1060, sid, 12, 0x0012, "{}", out, sizeof(out), &sid, &sent);
+  expect(sent && std::strstr(out, "\"radar_firmware_version\":null") != nullptr,
+         "STATUS_GET emits null before radar version is read");
+
+  svc.set_radar_firmware_version("V1.10.24041810");
+  svc.poll(1200);
+  char ev[2048];
+  uint16_t ev_code = 0;
+  expect(svc.next_event(ev, sizeof(ev), &ev_code) && ev_code == 0x8002 &&
+             std::strstr(ev, "\"radar_firmware_version\":\"V1.10.24041810\"") != nullptr,
+         "STATUS_CHANGED emitted when radar firmware becomes available");
+
+  call(svc, 1250, sid, 13, 0x0010, "{}", out, sizeof(out), &sid, &sent);
+  expect(sent && std::strstr(out, "\"radar_firmware_version\":\"V1.10.24041810\"") != nullptr,
+         "DEVICE_INFO reflects updated radar firmware version");
+  expect(std::strstr(out, "\"firmware_version\":\"g2\"") != nullptr,
+         "host firmware_version unchanged after radar firmware update");
+  call(svc, 1260, sid, 14, 0x0012, "{}", out, sizeof(out), &sid, &sent);
+  expect(sent && std::strstr(out, "\"radar_firmware_version\":\"V1.10.24041810\"") != nullptr,
+         "STATUS_GET reflects updated radar firmware version");
+
+  svc.set_radar_firmware_version("V\"esc\\1");
+  svc.poll(1400);
+  expect(svc.next_event(ev, sizeof(ev), &ev_code) && ev_code == 0x8002 &&
+             std::strstr(ev, "\"radar_firmware_version\":\"V\\\"esc\\\\1\"") != nullptr,
+         "radar firmware string is JSON-escaped");
+
+  svc.set_radar_firmware_version(nullptr);
+  svc.poll(1600);
+  expect(svc.next_event(ev, sizeof(ev), &ev_code) && ev_code == 0x8002 &&
+             std::strstr(ev, "\"radar_firmware_version\":null") != nullptr,
+         "clearing radar firmware emits STATUS_CHANGED with null");
+}
+
 int main() {
   test_range_configuration();
+  test_radar_firmware_version_transport();
   test_boot_source_order();
   test_polygon_publish_source();
   test_legacy_area_migration();

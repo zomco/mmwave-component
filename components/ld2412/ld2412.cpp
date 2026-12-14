@@ -18,6 +18,7 @@ static const uint32_t UART_STALE_TIMEOUT_MS = 1000;
 static constexpr uint8_t CMD_ENABLE_CONF = 0xFF;
 static constexpr uint8_t CMD_DISABLE_CONF = 0xFE;
 static constexpr uint8_t CMD_ENABLE_ENG = 0x62;
+static constexpr uint8_t CMD_QUERY_FIRMWARE = 0xA0;  // Protocol 2.2.15
 
 // Boot session timing. The module answers commands only once it is reporting,
 // so the first command waits for a data frame or BOOT_READY_TIMEOUT_MS.
@@ -56,11 +57,20 @@ static inline bool validate_header_footer(const uint8_t *header_footer, const ui
   return std::memcmp(header_footer, buffer, HEADER_FOOTER_SIZE) == 0;
 }
 
+void ld2412Component::set_radar_firmware_version_(const char *version) {
+  const char *next = version != nullptr ? version : "";
+  if (std::strcmp(this->radar_fw_version_, next) == 0)
+    return;
+  std::snprintf(this->radar_fw_version_, sizeof(this->radar_fw_version_), "%s", next);
+  this->radar_fw_rev_++;
+}
+
 void ld2412Component::setup() {
   ESP_LOGCONFIG(TAG, "Setting up ld2412 Component...");
   this->boot_ms_ = millis();
-  // The first loop sends enable-config and then waits for its ACK.
-  // Protocol 2.2.1: any other command is ignored until that ACK succeeds.
+  this->set_radar_firmware_version_("");
+  // Wait for first data frame before sending enable-config, then query
+  // firmware version (2.2.15) and exit config mode so telemetry resumes.
   this->boot_phase_ = BootPhase::kIdle;
 }
 
@@ -125,8 +135,10 @@ void ld2412Component::loop() {
 }
 
 void ld2412Component::service_recovery_(uint32_t now) {
-  // A session owns the module while it runs.
-  if (this->boot_phase_ != BootPhase::kDone && this->boot_phase_ != BootPhase::kFailed)
+  // A session owns the module while it runs, unless we are still passively waiting
+  // for a default build's first frame (where recovery may unstick a radar left in config mode).
+  if (this->boot_phase_ != BootPhase::kDone && this->boot_phase_ != BootPhase::kFailed &&
+      !(this->boot_phase_ == BootPhase::kWaitReady && !this->engineering_mode_))
     return;
   // A module that never reported since boot is silent since our own boot; a
   // module that reported once is silent since its last byte.
@@ -296,12 +308,6 @@ void ld2412Component::service_boot_(uint32_t now) {
 
   if (this->boot_phase_ == BootPhase::kIdle) {
     this->boot_started_ms_ = now;
-    if (!this->engineering_mode_) {
-      // Nothing to configure. The module reports presence and distance on its
-      // own, and a config session would silence it while it runs.
-      this->boot_phase_ = BootPhase::kDone;
-      return;
-    }
     this->boot_phase_ = BootPhase::kWaitReady;
     return;
   }
@@ -311,7 +317,7 @@ void ld2412Component::service_boot_(uint32_t now) {
     // command sent before the first data frame left the module in config
     // mode with no data at all, so the session waits for a data frame or a
     // bounded timeout.
-    if (!this->data_frame_seen_ && (now - this->boot_started_ms_) < BOOT_READY_TIMEOUT_MS)
+    if (!this->data_frame_seen_ && (!this->engineering_mode_ || (now - this->boot_started_ms_) < BOOT_READY_TIMEOUT_MS))
       return;
     this->send_command_(CMD_ENABLE_CONF, enable_value, sizeof(enable_value));
     this->boot_phase_ = BootPhase::kWaitEnable;
@@ -334,6 +340,8 @@ void ld2412Component::service_boot_(uint32_t now) {
     if (this->boot_tries_++ < BOOT_MAX_TRIES - 1) {
       if (this->boot_phase_ == BootPhase::kWaitEnable)
         this->send_command_(CMD_ENABLE_CONF, enable_value, sizeof(enable_value));
+      else if (this->boot_phase_ == BootPhase::kWaitFirmware)
+        this->send_command_(CMD_QUERY_FIRMWARE, nullptr, 0);
       else if (this->boot_phase_ == BootPhase::kWaitEngineering)
         this->send_command_(CMD_ENABLE_ENG, nullptr, 0);
       else
@@ -350,9 +358,12 @@ void ld2412Component::service_boot_(uint32_t now) {
     return;
   }
 
-  const uint8_t expect = this->boot_phase_ == BootPhase::kWaitEnable
-                             ? CMD_ENABLE_CONF
-                             : (this->boot_phase_ == BootPhase::kWaitEngineering ? CMD_ENABLE_ENG : CMD_DISABLE_CONF);
+  const uint8_t expect =
+      this->boot_phase_ == BootPhase::kWaitEnable
+          ? CMD_ENABLE_CONF
+          : (this->boot_phase_ == BootPhase::kWaitFirmware
+                 ? CMD_QUERY_FIRMWARE
+                 : (this->boot_phase_ == BootPhase::kWaitEngineering ? CMD_ENABLE_ENG : CMD_DISABLE_CONF));
   if (this->boot_ack_cmd_ != expect || !this->boot_ack_ok_) {
     if (this->boot_phase_ == BootPhase::kWaitEnd) {
       this->boot_phase_ = BootPhase::kFailed;
@@ -364,8 +375,18 @@ void ld2412Component::service_boot_(uint32_t now) {
   }
 
   if (this->boot_phase_ == BootPhase::kWaitEnable) {
-    this->send_command_(CMD_ENABLE_ENG, nullptr, 0);
-    this->boot_phase_ = BootPhase::kWaitEngineering;
+    this->send_command_(CMD_QUERY_FIRMWARE, nullptr, 0);
+    this->boot_phase_ = BootPhase::kWaitFirmware;
+    this->boot_deadline_ms_ = now + BOOT_ACK_TIMEOUT_MS;
+    this->boot_tries_ = 0;
+  } else if (this->boot_phase_ == BootPhase::kWaitFirmware) {
+    if (this->engineering_mode_) {
+      this->send_command_(CMD_ENABLE_ENG, nullptr, 0);
+      this->boot_phase_ = BootPhase::kWaitEngineering;
+    } else {
+      this->send_command_(CMD_DISABLE_CONF, nullptr, 0);
+      this->boot_phase_ = BootPhase::kWaitEnd;
+    }
     this->boot_deadline_ms_ = now + BOOT_ACK_TIMEOUT_MS;
     this->boot_tries_ = 0;
   } else if (this->boot_phase_ == BootPhase::kWaitEngineering) {
@@ -383,9 +404,30 @@ bool ld2412Component::handle_ack_data_(size_t frame_len) {
     return false;
   if (this->buffer_data_[7] != 0x01)
     return false;
+  const uint16_t inner =
+      static_cast<uint16_t>(this->buffer_data_[4]) | (static_cast<uint16_t>(this->buffer_data_[5]) << 8);
   this->boot_ack_seen_ = true;
   this->boot_ack_cmd_ = this->buffer_data_[6];
   this->boot_ack_ok_ = this->buffer_data_[8] == 0x00 && this->buffer_data_[9] == 0x00;
+  if (this->boot_ack_cmd_ == CMD_QUERY_FIRMWARE && this->boot_ack_ok_) {
+    // 2.2.15: 2B status + 2B firmware type (0x2412) + 2B major + 4B minor (12B inner).
+    if (frame_len < 22 || inner < 12) {
+      this->boot_ack_ok_ = false;
+      ESP_LOGW(TAG, "Firmware ACK too short: frame_len=%u inner=%u", static_cast<unsigned>(frame_len),
+               static_cast<unsigned>(inner));
+      return false;
+    }
+    char version[32];
+    if (!mmwave_host::format_hilink_fw_bcd(version, sizeof(version), this->buffer_data_[13], this->buffer_data_[12],
+                                           this->buffer_data_[17], this->buffer_data_[16], this->buffer_data_[15],
+                                           this->buffer_data_[14])) {
+      this->boot_ack_ok_ = false;
+      return false;
+    }
+    this->set_radar_firmware_version_(version);
+    ESP_LOGI(TAG, "Radar firmware: %s (type 0x%04X)", this->radar_fw_version_,
+             (static_cast<uint16_t>(this->buffer_data_[11]) << 8) | this->buffer_data_[10]);
+  }
   return this->boot_ack_ok_;
 }
 

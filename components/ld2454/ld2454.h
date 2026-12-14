@@ -172,6 +172,10 @@ class LD2454Component : public Component, public uart::UARTDevice, public esphom
     restart_module();
     return 0;
   }
+  const char *mwcp_radar_firmware_version() const override {
+    return this->radar_fw_version_[0] != '\0' ? this->radar_fw_version_ : nullptr;
+  }
+  uint32_t mwcp_radar_firmware_revision() const override { return this->radar_fw_rev_; }
   void emit_mwcp_(const mwcp_host::MwcpSample &sample) {
     if (mwcp_observer_ != nullptr && !mwcp_applying_)
       mwcp_observer_(sample, mwcp_user_);
@@ -287,7 +291,12 @@ class LD2454Component : public Component, public uart::UARTDevice, public esphom
       send_config_cmd(CMD_SINGLE_TARGET, nullptr, 0);
   }
   /// 重启模块
-  void restart_module() { send_config_cmd(CMD_RESTART, nullptr, 0); }
+  void restart_module() {
+    this->set_radar_firmware_version_("");
+    this->fw_query_attempts_ = 0;
+    this->fw_next_query_ms_ = millis() + 2000;
+    send_config_cmd(CMD_RESTART, nullptr, 0);
+  }
   /// 恢复出厂设置
   void factory_reset() { send_config_cmd(CMD_FACTORY_RESET, nullptr, 0); }
   /// 查询雷达状态（LD2454 仅支持固件版本查询）
@@ -360,6 +369,12 @@ class LD2454Component : public Component, public uart::UARTDevice, public esphom
   uint32_t diag_byte_count_{0};
   uint32_t diag_frame_count_{0};
   uint32_t diag_last_ms_{0};
+  bool fw_query_enabled_{false};
+  uint8_t fw_query_attempts_{0};
+  uint32_t fw_next_query_ms_{0};
+  char radar_fw_version_[32]{};
+  uint32_t radar_fw_rev_{0};
+  void set_radar_firmware_version_(const char *version);
 };
 
 }  // namespace ld2454

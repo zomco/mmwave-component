@@ -49,11 +49,20 @@ static inline bool validate_header_footer(const uint8_t *header_footer, const ui
   return std::memcmp(header_footer, buffer, HEADER_FOOTER_SIZE) == 0;
 }
 
+void LD2410CComponent::set_radar_firmware_version_(const char *version) {
+  const char *next = version != nullptr ? version : "";
+  if (std::strcmp(this->radar_fw_version_, next) == 0)
+    return;
+  std::snprintf(this->radar_fw_version_, sizeof(this->radar_fw_version_), "%s", next);
+  this->radar_fw_rev_++;
+}
+
 void LD2410CComponent::setup() {
   ESP_LOGCONFIG(TAG, "Setting up LD2410C Component...");
 
   this->move_sensitivity_.fill(0);
   this->still_sensitivity_.fill(0);
+  this->set_radar_firmware_version_("");
 
   // Engineering mode is off after every power cycle and the setting is not
   // retained, so it has to be re-enabled here — without it there are no gate
@@ -177,10 +186,12 @@ void LD2410CComponent::readline_(int readch) {
   if (this->buffer_pos_ < HEADER_FOOTER_SIZE)
     return;
 
-  if (validate_header_footer(DATA_FRAME_FOOTER, &this->buffer_data_[this->buffer_pos_ - 4])) {
+  if (!validate_header_footer(CMD_FRAME_HEADER, this->buffer_data_) &&
+      validate_header_footer(DATA_FRAME_FOOTER, &this->buffer_data_[this->buffer_pos_ - 4])) {
     this->handle_periodic_data_();
     this->buffer_pos_ = 0;
-  } else if (validate_header_footer(CMD_FRAME_FOOTER, &this->buffer_data_[this->buffer_pos_ - 4])) {
+  } else if (!validate_header_footer(DATA_FRAME_HEADER, this->buffer_data_) &&
+             validate_header_footer(CMD_FRAME_FOOTER, &this->buffer_data_[this->buffer_pos_ - 4])) {
     this->handle_ack_data_();
     this->buffer_pos_ = 0;
   }
@@ -266,6 +277,7 @@ void LD2410CComponent::factory_reset() {
 }
 
 void LD2410CComponent::restart_module() {
+  this->set_radar_firmware_version_("");
   this->enqueue_command_(CMD_RESTART, nullptr, 0);
   ESP_LOGI(TAG, "Module restart queued");
 }
@@ -427,6 +439,10 @@ void LD2410CComponent::handle_ack_data_() {
   if (this->buffer_data_[7] != 0x01)
     return;
 
+  const uint16_t frame_len = (uint16_t(this->buffer_data_[5]) << 8) | this->buffer_data_[4];
+  if (frame_len < 4 || static_cast<size_t>(frame_len) + 10 > this->buffer_pos_)
+    return;
+
   const uint8_t command = this->buffer_data_[6];
   const uint16_t status = (uint16_t(this->buffer_data_[9]) << 8) | this->buffer_data_[8];
   if (status != 0) {
@@ -434,8 +450,7 @@ void LD2410CComponent::handle_ack_data_() {
     return;
   }
 
-  const uint16_t frame_len = (uint16_t(this->buffer_data_[5]) << 8) | this->buffer_data_[4];
-  const uint8_t data_len = frame_len > 4 ? static_cast<uint8_t>(frame_len - 4) : 0;
+  const uint8_t data_len = static_cast<uint8_t>(frame_len - 4);
   const uint8_t *data = &this->buffer_data_[10];
 
   switch (command) {
@@ -445,8 +460,10 @@ void LD2410CComponent::handle_ack_data_() {
       if (data_len < 8)
         break;
       char version[32];
-      snprintf(version, sizeof(version), "V%u.%02u.%02X%02X%02X%02X", data[3], data[2], data[7], data[6], data[5],
-               data[4]);
+      if (!mmwave_host::format_hilink_fw_bcd(version, sizeof(version), data[3], data[2], data[7], data[6], data[5],
+                                             data[4]))
+        break;
+      this->set_radar_firmware_version_(version);
       ESP_LOGI(TAG, "Radar firmware: %s (type 0x%04X)", version, (uint16_t(data[1]) << 8) | data[0]);
       if (this->firmware_version_sensor_ != nullptr)
         this->firmware_version_sensor_->publish_state(version);

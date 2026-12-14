@@ -847,6 +847,8 @@ void Service::begin(const Identity &id, const char *boot_id) {
   wifi_rssi_known_ = false;
   wifi_channel_ = 0;
   strcpy(wifi_error_, "null");
+  radar_firmware_version_[0] = '\0';
+  status_fw_dirty_ = false;
 }
 
 void Service::set_storage(const StoragePort &port) {
@@ -1337,6 +1339,70 @@ void Service::expire_session() {
   sub_telemetry_ = sub_status_ = sub_config_ = sub_jobs_ = sub_logs_ = false;
   event_n_ = 0;
   memset(replay_, 0, sizeof(replay_));
+  status_fw_dirty_ = false;
+}
+
+void Service::set_radar_firmware_version(const char *ver) {
+  char clean[sizeof(radar_firmware_version_)]{};
+  if (ver != nullptr && ver[0] != '\0') {
+    size_t len = 0;
+    bool ok = true;
+    while (ver[len] != '\0') {
+      const unsigned char c = static_cast<unsigned char>(ver[len]);
+      if (len + 1 >= sizeof(clean) || c < 0x20 || c >= 0x7F) {
+        ok = false;
+        break;
+      }
+      clean[len] = ver[len];
+      len++;
+    }
+    if (!ok) {
+      clean[0] = '\0';
+    } else {
+      char escaped[96];
+      if (!json_escape(clean, escaped, sizeof(escaped)))
+        clean[0] = '\0';
+    }
+  }
+  if (strcmp(radar_firmware_version_, clean) == 0)
+    return;
+  memcpy(radar_firmware_version_, clean, sizeof(clean));
+  if (session_live_ && sub_status_)
+    status_fw_dirty_ = true;
+}
+
+int Service::format_status_body(uint32_t now_ms, char *out, size_t cap) const {
+  const char *link = "waiting";
+  unsigned long last = 0;
+  bool known = false;
+  if (radar_ && radar_->seen_frame) {
+    known = true;
+    last = radar_->last_frame_ms;
+    link = now_ms - radar_->last_frame_ms >= 2000 ? "stale" : "healthy";
+  }
+  char lastbuf[16] = "null";
+  if (known)
+    snprintf(lastbuf, sizeof(lastbuf), "%lu", last);
+  char fwbuf[112] = "null";
+  if (radar_firmware_version_[0] != '\0') {
+    char esc[96];
+    if (json_escape(radar_firmware_version_, esc, sizeof(esc)))
+      snprintf(fwbuf, sizeof(fwbuf), "\"%s\"", esc);
+  }
+  return snprintf(out, cap,
+                  "{\"uptime_ms\":%lu,\"radar_link\":\"%s\",\"last_radar_frame_ms\":%s,"
+                  "\"radar_firmware_version\":%s,"
+                  "\"config_revision\":\"%s\","
+                  "\"config_storage\":\"%s\",\"active_jobs\":[],\"counters\":{\"rx_frames\":%lu,\"rx_crc_errors\":0,"
+                  "\"rx_oversize\":0,"
+                  "\"invalid_requests\":%lu,\"radar_frames\":%lu,\"radar_errors\":%lu,\"telemetry_coalesced\":%lu,"
+                  "\"logs_dropped\":%lu,\"tx_overflow\":%lu}}",
+                  static_cast<unsigned long>(now_ms), link, lastbuf, fwbuf, revision_, storage_,
+                  static_cast<unsigned long>(rx_frames_), static_cast<unsigned long>(invalid_requests_),
+                  static_cast<unsigned long>(radar_ ? radar_->frames : 0),
+                  static_cast<unsigned long>(radar_ ? radar_->errors : 0),
+                  static_cast<unsigned long>(telemetry_coalesced_), static_cast<unsigned long>(logs_dropped_),
+                  static_cast<unsigned long>(tx_overflow_));
 }
 
 bool Service::session_ok(uint32_t session, uint32_t now_ms) {
@@ -2164,6 +2230,18 @@ void Service::poll(uint32_t now_ms) {
   }
   if (logs_enabled_ && debug_until_ms_ && now_ms >= debug_until_ms_)
     debug_until_ms_ = 0;
+  if (status_fw_dirty_ && sub_status_ && session_live_) {
+    const int status_rate = stream_rate_[1] > 0 ? stream_rate_[1] : 1;
+    uint32_t status_gap = 1000u / static_cast<uint32_t>(status_rate);
+    if (status_gap == 0)
+      status_gap = 1;
+    if (!stream_sent_[1] || now_ms - stream_last_ms_[1] >= status_gap) {
+      char status_body[640];
+      const int wr = format_status_body(now_ms, status_body, sizeof(status_body));
+      if (wr > 0 && static_cast<size_t>(wr) < sizeof(status_body) && emit_event(0x8002, status_body))
+        status_fw_dirty_ = false;
+    }
+  }
   int telem_rate = stream_rate_[0] > 0 ? stream_rate_[0] : 1;
   uint32_t telem_gap = 1000u / static_cast<uint32_t>(telem_rate);
   if (telem_gap == 0)
@@ -2436,24 +2514,26 @@ bool Service::handle(uint32_t now_ms, uint32_t session, uint32_t request, uint16
     *out_session = sid;
     expire_session();
   } else if (code == 0x0010) {
+    char sha_field[64] = "null";
+    if (id_.git_sha) {
+      char sha_esc[56];
+      if (json_escape(id_.git_sha, sha_esc, sizeof(sha_esc)))
+        snprintf(sha_field, sizeof(sha_field), "\"%s\"", sha_esc);
+    }
+    char fw_field[112] = "null";
+    if (radar_firmware_version_[0] != '\0') {
+      char fw_esc[96];
+      if (json_escape(radar_firmware_version_, fw_esc, sizeof(fw_esc)))
+        snprintf(fw_field, sizeof(fw_field), "\"%s\"", fw_esc);
+    }
     wrote = snprintf(out, cap,
                      "{\"ok\":true,\"result\":{\"device_id\":\"%s\",\"boot_id\":\"%s\",\"configured_model\":\"%s\","
                      "\"dimension\":\"%s\","
                      "\"firmware_version\":\"%s\",\"git_sha\":%s,\"release_channel\":\"%s\",\"build_profile\":\"%s\","
                      "\"host_protocol\":\"MWCP/1\","
-                     "\"radar_identity\":null}}",
-                     id_.device_id, boot_id_, id_.configured_model, id_.dimension, id_.firmware_version,
-                     id_.git_sha ? id_.git_sha : "null", id_.release_channel, id_.build_profile);
-    if (id_.git_sha) {
-      wrote = snprintf(out, cap,
-                       "{\"ok\":true,\"result\":{\"device_id\":\"%s\",\"boot_id\":\"%s\",\"configured_model\":\"%s\","
-                       "\"dimension\":\"%s\","
-                       "\"firmware_version\":\"%s\",\"git_sha\":\"%s\",\"release_channel\":\"%s\",\"build_profile\":\"%"
-                       "s\",\"host_protocol\":\"MWCP/1\","
-                       "\"radar_identity\":null}}",
-                       id_.device_id, boot_id_, id_.configured_model, id_.dimension, id_.firmware_version, id_.git_sha,
-                       id_.release_channel, id_.build_profile);
-    }
+                     "\"radar_identity\":null,\"radar_firmware_version\":%s}}",
+                     id_.device_id, boot_id_, id_.configured_model, id_.dimension, id_.firmware_version, sha_field,
+                     id_.release_channel, id_.build_profile, fw_field);
     if (id_.chip_model && id_.mac_address && wrote >= 2 && static_cast<size_t>(wrote) < cap) {
       char chip[80], mac[40];
       if (json_escape(id_.chip_model, chip, sizeof(chip)) && json_escape(id_.mac_address, mac, sizeof(mac))) {
@@ -2463,43 +2543,10 @@ bool Service::handle(uint32_t now_ms, uint32_t session, uint32_t request, uint16
       }
     }
   } else if (code == 0x0012) {
-    const char *link = "waiting";
-    unsigned long last = 0;
-    bool known = false;
-    if (radar_ && radar_->seen_frame) {
-      known = true;
-      last = radar_->last_frame_ms;
-      link = now_ms - radar_->last_frame_ms >= 2000 ? "stale" : "healthy";
-    }
-    wrote = snprintf(out, cap,
-                     "{\"ok\":true,\"result\":{\"uptime_ms\":%lu,\"radar_link\":\"%s\",\"last_radar_frame_ms\":%s,"
-                     "\"config_revision\":\"%s\","
-                     "\"config_storage\":\"%s\",\"active_jobs\":[],\"counters\":{\"rx_frames\":%lu,\"rx_crc_errors\":0,"
-                     "\"rx_oversize\":0,"
-                     "\"invalid_requests\":%lu,\"radar_frames\":%lu,\"radar_errors\":%lu,\"telemetry_coalesced\":%lu,"
-                     "\"logs_dropped\":%lu,\"tx_overflow\":%lu}}}",
-                     static_cast<unsigned long>(now_ms), link, known ? "0" : "null", revision_, storage_,
-                     static_cast<unsigned long>(rx_frames_), static_cast<unsigned long>(invalid_requests_),
-                     static_cast<unsigned long>(radar_ ? radar_->frames : 0),
-                     static_cast<unsigned long>(radar_ ? radar_->errors : 0),
-                     static_cast<unsigned long>(telemetry_coalesced_), static_cast<unsigned long>(logs_dropped_),
-                     static_cast<unsigned long>(tx_overflow_));
-    if (known) {
-      char lastbuf[16];
-      snprintf(lastbuf, sizeof(lastbuf), "%lu", last);
-      wrote = snprintf(out, cap,
-                       "{\"ok\":true,\"result\":{\"uptime_ms\":%lu,\"radar_link\":\"%s\",\"last_radar_frame_ms\":%s,"
-                       "\"config_revision\":\"%s\","
-                       "\"config_storage\":\"%s\",\"active_jobs\":[],\"counters\":{\"rx_frames\":%lu,\"rx_crc_errors\":"
-                       "0,\"rx_oversize\":0,"
-                       "\"invalid_requests\":%lu,\"radar_frames\":%lu,\"radar_errors\":%lu,\"telemetry_coalesced\":%lu,"
-                       "\"logs_dropped\":%lu,\"tx_overflow\":%lu}}}",
-                       static_cast<unsigned long>(now_ms), link, lastbuf, revision_, storage_,
-                       static_cast<unsigned long>(rx_frames_), static_cast<unsigned long>(invalid_requests_),
-                       static_cast<unsigned long>(radar_->frames), static_cast<unsigned long>(radar_->errors),
-                       static_cast<unsigned long>(telemetry_coalesced_), static_cast<unsigned long>(logs_dropped_),
-                       static_cast<unsigned long>(tx_overflow_));
-    }
+    char body[640];
+    const int body_wr = format_status_body(now_ms, body, sizeof(body));
+    if (body_wr > 0 && static_cast<size_t>(body_wr) < sizeof(body))
+      wrote = snprintf(out, cap, "{\"ok\":true,\"result\":%s}", body);
   } else if (code == 0x0021 || code == 0x0022) {
     const char *vs = nullptr;
     size_t vn = 0;

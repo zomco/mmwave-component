@@ -407,6 +407,8 @@ void MwcpHost::setup() {
           self->service().note_observation();
         },
         this);
+    last_radar_fw_rev_ = radar_->mwcp_radar_firmware_revision();
+    service_.set_radar_firmware_version(radar_->mwcp_radar_firmware_version());
   }
   // The rings must hold a full maximal frame (4096-byte payload + header +
   // COBS overhead ~ 4144 wire bytes): with the original 1024-byte rings a
@@ -703,6 +705,13 @@ void MwcpHost::loop() {
   }
   link_.pump([&](const uint8_t *data, size_t want) { return usb_serial_jtag_write_bytes(data, want, 0); }, now);
   scan_owner_.tick(now);
+  if (radar_ != nullptr) {
+    const uint32_t fw_rev = radar_->mwcp_radar_firmware_revision();
+    if (fw_rev != last_radar_fw_rev_) {
+      last_radar_fw_rev_ = fw_rev;
+      service_.set_radar_firmware_version(radar_->mwcp_radar_firmware_version());
+    }
+  }
   service_.poll(now);
   mwcp_forward_events(service_, link_);
   if (service_.restart_pending() && link_.control_accepted_by_driver() && usb_serial_jtag_wait_tx_done(0) == ESP_OK) {

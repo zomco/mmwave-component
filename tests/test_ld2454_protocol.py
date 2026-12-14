@@ -1,5 +1,7 @@
 """Host regression tests for the actual LD2454 C++ UART parser (requires g++)."""
+import os
 import pathlib
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -7,7 +9,12 @@ import unittest
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 
 
+def compiler():
+    return shutil.which("clang++") or shutil.which("g++")
+
+
 class LD2454ProtocolTest(unittest.TestCase):
+    @unittest.skipUnless(compiler(), "clang++ or g++ required")
     def test_wire_frames(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
@@ -120,11 +127,31 @@ int main() {
  r.ack(0x1ff);assert(r.tx[8]==7);assert(r.sent()==0xa1);
 }
 ''')
-            binary = root / "test"
+            binary = root / ("test.exe" if os.name == "nt" else "test")
             component = ROOT / "components" / "ld2454"
-            subprocess.run(["g++", "-std=c++17", "-Wall", "-Wextra", "-I", str(root),
-                            "-I", str(component), str(source), str(component / "ld2454.cpp"),
-                            "-o", str(binary)], check=True)
+            host = ROOT / "components" / "mmwave_host"
+            subprocess.run(
+                [
+                    compiler(),
+                    "-std=c++17",
+                    "-Wall",
+                    "-Wextra",
+                    "-D_USE_MATH_DEFINES",
+                    "-static-libgcc",
+                    "-static-libstdc++",
+                    "-I",
+                    str(root),
+                    "-I",
+                    str(component),
+                    "-I",
+                    str(host),
+                    str(source),
+                    str(component / "ld2454.cpp"),
+                    "-o",
+                    str(binary),
+                ],
+                check=True,
+            )
             subprocess.run([str(binary)], check=True)
 
 

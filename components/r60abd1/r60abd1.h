@@ -82,6 +82,10 @@ class R60ABD1Component : public Component, public uart::UARTDevice, public espho
   }
   static void forward_mwcp(const R60HostObservation &sample, void *user);
   bool mwcp_is_r60() const override { return true; }
+  const char *mwcp_radar_firmware_version() const override {
+    return this->radar_fw_version_[0] != '\0' ? this->radar_fw_version_ : nullptr;
+  }
+  uint32_t mwcp_radar_firmware_revision() const override { return this->radar_fw_rev_; }
   void mwcp_set_applying(bool applying) override { set_host_applying(applying); }
   void mwcp_apply_install(float x, float y, float z, float yaw, float pitch, float roll) override {
     set_radar_x(x);
@@ -218,12 +222,21 @@ class R60ABD1Component : public Component, public uart::UARTDevice, public espho
   }
   void reset_module() {
     this->initialized_ = false;
+    this->set_radar_firmware_version_("");
+    this->fw_query_attempts_ = 0;
+    this->last_fw_query_ms_ = 0;
+    this->boot_ms_ = millis();
+    this->init_ms_ = 0;
     const uint8_t d = 0x0F;
     send_cmd(CTRL_HEARTBEAT, 0x02, &d, 1);
   }
   void query_init_state() {
     const uint8_t d = 0x0F;
     send_cmd(CTRL_WORK_STATE, 0x81, &d, 1);
+  }
+  void query_firmware_version() {
+    const uint8_t d = 0x0F;
+    send_cmd(CTRL_PRODUCT, 0xA4, &d, 1);
   }
 
   // ── 测试接口（供 HA Service Call 直接注入十六进制数据）─────────────────────
@@ -249,6 +262,13 @@ class R60ABD1Component : public Component, public uart::UARTDevice, public espho
   uint8_t checksum_accum_{0};
 
   bool initialized_{false};
+  char radar_fw_version_[32]{};
+  uint32_t radar_fw_rev_{0};
+  uint32_t boot_ms_{0};
+  uint32_t init_ms_{0};
+  uint32_t last_fw_query_ms_{0};
+  uint8_t fw_query_attempts_{0};
+  void set_radar_firmware_version_(const char *version);
   PresenceRefresh presence_refresh_{};
   uint32_t last_rx_ms_{0};
   uint32_t last_publish_ms_{0};

@@ -98,6 +98,10 @@ class LD2420Component final : public Component, public uart::UARTDevice, public 
     ld2420_restart();
     return 0;
   }
+  const char *mwcp_radar_firmware_version() const override {
+    return this->firmware_ver_valid_ ? this->firmware_ver_ : nullptr;
+  }
+  uint32_t mwcp_radar_firmware_revision() const override { return this->radar_fw_rev_; }
   void emit_mwcp_(const mwcp_host::MwcpSample &sample) {
     if (mwcp_observer_ != nullptr && !mwcp_applying_)
       mwcp_observer_(sample, mwcp_user_);
@@ -330,7 +334,11 @@ class LD2420Component final : public Component, public uart::UARTDevice, public 
   uint16_t gate_energy_[TOTAL_GATES];
   uint8_t buffer_pos_{0};  // where to resume processing/populating buffer
   uint8_t buffer_data_[MAX_LINE_LENGTH];
-  char firmware_ver_[8]{"v0.0.0"};
+  char firmware_ver_[24]{"v0.0.0"};
+  bool firmware_ver_valid_{false};
+  uint32_t radar_fw_rev_{0};
+  void set_radar_firmware_version_(const char *version);
+  void clear_radar_firmware_version_();
   bool cmd_active_{false};
   /// 非零且未到期时，loop() 丢弃真实串口字节（见 inject_mock_data）。
   uint32_t mock_active_until_{0};

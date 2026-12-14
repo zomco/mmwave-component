@@ -2,6 +2,9 @@
 #include "esphome/core/application.h"
 #include "esphome/core/helpers.h"
 
+#include <cstdio>
+#include <cstring>
+
 /*
 Configure commands - little endian
 
@@ -217,7 +220,25 @@ void LD2420Component::dump_config() {
   }
 }
 
+void LD2420Component::set_radar_firmware_version_(const char *version) {
+  const char *next = version != nullptr ? version : "";
+  if (this->firmware_ver_valid_ && std::strcmp(this->firmware_ver_, next) == 0)
+    return;
+  std::snprintf(this->firmware_ver_, sizeof(this->firmware_ver_), "%s", next);
+  this->firmware_ver_valid_ = true;
+  this->radar_fw_rev_++;
+}
+
+void LD2420Component::clear_radar_firmware_version_() {
+  std::snprintf(this->firmware_ver_, sizeof(this->firmware_ver_), "v0.0.0");
+  if (this->firmware_ver_valid_) {
+    this->firmware_ver_valid_ = false;
+    this->radar_fw_rev_++;
+  }
+}
+
 void LD2420Component::setup() {
+  this->clear_radar_firmware_version_();
   if (this->set_config_mode(true) == LD2420_ERROR_TIMEOUT) {
     ESP_LOGE(TAG, ESP_LOG_MSG_COMM_FAIL);
     this->mark_failed();
@@ -695,8 +716,14 @@ void LD2420Component::read_batch_(std::span<uint8_t, MAX_LINE_LENGTH> buffer) {
 }
 
 void LD2420Component::handle_ack_data_(uint8_t *buffer, int len) {
+  if (len < 12) {
+    ESP_LOGW(TAG, "Command frame too short");
+    return;
+  }
   this->cmd_reply_.command = buffer[CMD_FRAME_COMMAND];
   this->cmd_reply_.length = buffer[CMD_FRAME_DATA_LENGTH];
+  const uint16_t frame_inner_len = static_cast<uint16_t>(buffer[CMD_FRAME_DATA_LENGTH]) |
+                                   (static_cast<uint16_t>(buffer[CMD_FRAME_DATA_LENGTH + 1]) << 8);
   uint16_t data_pos = 0;
   if (this->cmd_reply_.length > CMD_MAX_BYTES) {
     ESP_LOGW(TAG, "Reply frame too long");
@@ -750,9 +777,25 @@ void LD2420Component::handle_ack_data_(uint8_t *buffer, int len) {
       ESP_LOGV(TAG, "Set system parameter(s): %2X %s", CMD_WRITE_SYS_PARAM, result);
       break;
     case (CMD_READ_VERSION): {
-      uint8_t ver_len = std::min<uint8_t>(buffer[10], sizeof(this->firmware_ver_) - 1);
-      memcpy(this->firmware_ver_, &buffer[12], ver_len);
-      this->firmware_ver_[ver_len] = '\0';
+      if (std::memcmp(buffer, &CMD_FRAME_HEADER, sizeof(CMD_FRAME_HEADER)) != 0 ||
+          std::memcmp(&buffer[len - 4], &CMD_FRAME_FOOTER, sizeof(CMD_FRAME_FOOTER)) != 0 ||
+          buffer[CMD_FRAME_STATUS] != 0x01) {
+        ESP_LOGW(TAG, "Ignoring malformed firmware ACK framing");
+        break;
+      }
+      const uint16_t ver_len = static_cast<uint16_t>(buffer[10]) | (static_cast<uint16_t>(buffer[11]) << 8);
+      if (ver_len == 0 || len < static_cast<int>(16 + ver_len) ||
+          frame_inner_len < static_cast<uint16_t>(6 + ver_len)) {
+        ESP_LOGW(TAG, "Firmware ACK length mismatch: frame_len=%d inner=%u ver_len=%u", len,
+                 static_cast<unsigned>(frame_inner_len), static_cast<unsigned>(ver_len));
+        break;
+      }
+      char ver_buf[sizeof(this->firmware_ver_)]{};
+      if (!mmwave_host::sanitize_ascii_fw(&buffer[12], ver_len, ver_buf, sizeof(ver_buf))) {
+        ESP_LOGW(TAG, "Firmware version contains non-printable bytes");
+        break;
+      }
+      this->set_radar_firmware_version_(ver_buf);
       ESP_LOGV(TAG, "Firmware version: %s %s", this->firmware_ver_, result);
       break;
     }
@@ -839,6 +882,7 @@ uint8_t LD2420Component::set_config_mode(bool enable) {
 void LD2420Component::send_module_restart() { this->ld2420_restart(); }
 
 void LD2420Component::ld2420_restart() {
+  this->clear_radar_firmware_version_();
   CmdFrameT cmd_frame;
   cmd_frame.data_length = 0;
   cmd_frame.header = CMD_FRAME_HEADER;

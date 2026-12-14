@@ -378,6 +378,8 @@ class Service {
     reset_module_ = reset_module;
     reset_user_ = user;
   }
+  void set_radar_firmware_version(const char *ver);
+  const char *radar_firmware_version() const { return radar_firmware_version_[0] ? radar_firmware_version_ : nullptr; }
   const char *wifi_state() const { return wifi_state_; }
   const char *wifi_ssid() const { return wifi_ssid_; }
   /// True while a wifi.scan job owns the radio. The host component must not
@@ -457,6 +459,7 @@ class Service {
   void read_blob(const void *blob);
   void bump_revision();
   bool emit_event(uint16_t code, const char *json);
+  int format_status_body(uint32_t now_ms, char *out, size_t cap) const;
   void redact(char *text) const;
 
   Identity id_{};
@@ -551,6 +554,8 @@ class Service {
   int stream_rate_[5] = {0, 0, 0, 0, 0};
   bool stream_sent_[5] = {false, false, false, false, false};
   uint32_t stream_last_ms_[5] = {0, 0, 0, 0, 0};
+  bool status_fw_dirty_ = false;
+  char radar_firmware_version_[48]{};
   uint32_t clock_ms_ = 0;
   uint32_t event_wire_seq_ = 1;
   uint32_t admitted_wire_ = 0;

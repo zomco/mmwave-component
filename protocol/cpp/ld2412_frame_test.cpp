@@ -266,24 +266,49 @@ int main() {
   late_read.on_read = nullptr;
 
   const uint8_t enable[] = {0xFD, 0xFC, 0xFB, 0xFA, 0x04, 0x00, 0xFF, 0x00, 0x01, 0x00, 0x04, 0x03, 0x02, 0x01};
+  const uint8_t fw_req[] = {0xFD, 0xFC, 0xFB, 0xFA, 0x02, 0x00, 0xA0, 0x00, 0x04, 0x03, 0x02, 0x01};
   const uint8_t eng[] = {0xFD, 0xFC, 0xFB, 0xFA, 0x02, 0x00, 0x62, 0x00, 0x04, 0x03, 0x02, 0x01};
   const uint8_t end[] = {0xFD, 0xFC, 0xFB, 0xFA, 0x02, 0x00, 0xFE, 0x00, 0x04, 0x03, 0x02, 0x01};
+  const uint8_t enable_ack[] = {0xFD, 0xFC, 0xFB, 0xFA, 0x08, 0x00, 0xFF, 0x01, 0x00,
+                                0x00, 0x01, 0x00, 0x00, 0x00, 0x04, 0x03, 0x02, 0x01};
+  const uint8_t fw_ack[] = {0xFD, 0xFC, 0xFB, 0xFA, 0x0C, 0x00, 0xA0, 0x01, 0x00, 0x00, 0x12,
+                            0x24, 0x10, 0x01, 0x10, 0x18, 0x04, 0x24, 0x04, 0x03, 0x02, 0x01};
+  const uint8_t end_ack[] = {0xFD, 0xFC, 0xFB, 0xFA, 0x04, 0x00, 0xFE, 0x01, 0x00, 0x00, 0x04, 0x03, 0x02, 0x01};
 
-  // The default build sends no command while the module keeps reporting. A
-  // dead link is the only case that writes, and that is the bounded recovery
-  // tested below.
+  // Default build queries firmware version once after the first reporting frame, then stays silent while reporting.
   ld2412_test_millis() = 30000;
   esphome::ld2412::ld2412Component quiet;
   quiet.setup();
   quiet.loop();
+  expect(quiet.tx.empty() && quiet.mwcp_radar_firmware_version() == nullptr,
+         "default build stays quiet and firmware unknown before first report");
+  quiet.inject_mock_data(hex_of(kNormal, sizeof(kNormal)));
+  quiet.loop();
+  expect(quiet.tx.size() == sizeof(enable) && std::memcmp(quiet.tx.data(), enable, sizeof(enable)) == 0,
+         "default build initiates one-shot firmware query after reporting");
+  quiet.inject_mock_data(hex_of(enable_ack, sizeof(enable_ack)));
+  quiet.loop();
+  expect(quiet.tx.size() == sizeof(enable) + sizeof(fw_req) &&
+             std::memcmp(quiet.tx.data() + sizeof(enable), fw_req, sizeof(fw_req)) == 0,
+         "default build sends 0x00A0 firmware query after enable ACK");
+  quiet.inject_mock_data(hex_of(fw_ack, sizeof(fw_ack)));
+  quiet.loop();
+  expect(quiet.mwcp_radar_firmware_version() != nullptr &&
+             std::strcmp(quiet.mwcp_radar_firmware_version(), "V1.10.24041810") == 0,
+         "LD2412 protocol 2.2.15 hex BCD firmware parsed accurately");
+  expect(quiet.tx.size() == sizeof(enable) + sizeof(fw_req) + sizeof(end) &&
+             std::memcmp(quiet.tx.data() + sizeof(enable) + sizeof(fw_req), end, sizeof(end)) == 0,
+         "default build sends end-config after firmware ACK");
+  quiet.inject_mock_data(hex_of(end_ack, sizeof(end_ack)));
+  quiet.loop();
   quiet.inject_mock_data(hex_of(kNormal, sizeof(kNormal)));
   quiet.inject_mock_data("reset");
+  const size_t quiet_after_boot = quiet.tx.size();
   ld2412_test_millis() = 30300;
   quiet.loop();
-  expect(quiet.tx.empty(), "default build sends no command while the module reports");
+  expect(quiet.tx.size() == quiet_after_boot, "default build sends no further command while the module reports");
 
-  // The session starts only once the module reports. A command sent before
-  // the first data frame left the module in config mode with no data.
+  // Engineering build: enable -> firmware -> engineering -> end-config.
   esphome::ld2412::ld2412Component boot;
   boot.set_engineering_mode(true);
   boot.setup();
@@ -294,18 +319,21 @@ int main() {
   boot.loop();
   expect(boot.tx.size() == sizeof(enable) && std::memcmp(boot.tx.data(), enable, sizeof(enable)) == 0,
          "enable-config matches protocol 2.2.1");
-  const uint8_t enable_ack[] = {0xFD, 0xFC, 0xFB, 0xFA, 0x08, 0x00, 0xFF, 0x01, 0x00,
-                                0x00, 0x01, 0x00, 0x00, 0x00, 0x04, 0x03, 0x02, 0x01};
   boot.inject_mock_data(hex_of(enable_ack, sizeof(enable_ack)));
   boot.loop();
-  expect(boot.tx.size() == sizeof(enable) + sizeof(eng) &&
-             std::memcmp(boot.tx.data() + sizeof(enable), eng, sizeof(eng)) == 0,
-         "engineering command waits for enable ACK");
+  expect(boot.tx.size() == sizeof(enable) + sizeof(fw_req) &&
+             std::memcmp(boot.tx.data() + sizeof(enable), fw_req, sizeof(fw_req)) == 0,
+         "firmware query waits for enable ACK");
+  boot.inject_mock_data(hex_of(fw_ack, sizeof(fw_ack)));
+  boot.loop();
+  expect(boot.tx.size() == sizeof(enable) + sizeof(fw_req) + sizeof(eng) &&
+             std::memcmp(boot.tx.data() + sizeof(enable) + sizeof(fw_req), eng, sizeof(eng)) == 0,
+         "engineering command follows firmware ACK");
   const uint8_t eng_ack[] = {0xFD, 0xFC, 0xFB, 0xFA, 0x04, 0x00, 0x62, 0x01, 0x00, 0x00, 0x04, 0x03, 0x02, 0x01};
   boot.inject_mock_data(hex_of(eng_ack, sizeof(eng_ack)));
   boot.loop();
-  expect(boot.tx.size() == sizeof(enable) + sizeof(eng) + sizeof(end) &&
-             std::memcmp(boot.tx.data() + sizeof(enable) + sizeof(eng), end, sizeof(end)) == 0,
+  expect(boot.tx.size() == sizeof(enable) + sizeof(fw_req) + sizeof(eng) + sizeof(end) &&
+             std::memcmp(boot.tx.data() + sizeof(enable) + sizeof(fw_req) + sizeof(eng), end, sizeof(end)) == 0,
          "end-config has no command value");
 
   // A module that never reports still gets the session after the bounded wait.
@@ -348,6 +376,13 @@ int main() {
   silent.loop();
   silent.inject_mock_data(hex_of(kNormal, sizeof(kNormal)));
   silent.inject_mock_data("reset");
+  silent.loop();
+  silent.inject_mock_data(hex_of(enable_ack, sizeof(enable_ack)));
+  silent.loop();
+  silent.inject_mock_data(hex_of(fw_ack, sizeof(fw_ack)));
+  silent.loop();
+  silent.inject_mock_data(hex_of(end_ack, sizeof(end_ack)));
+  silent.loop();
   ld2412_test_millis() = 200;
   silent.loop();
   const size_t before_recovery = silent.tx.size();
@@ -356,6 +391,43 @@ int main() {
     silent.loop();
   }
   expect(silent.tx.size() == before_recovery + 3 * sizeof(end), "silent link sends end-config three times and stops");
+
+  // Negative LD2412 firmware ACK checks: failed status and truncated length leave version unknown and exit config.
+  {
+    ld2412_test_millis() = 1000;
+    esphome::ld2412::ld2412Component bad_fw;
+    bad_fw.setup();
+    bad_fw.loop();
+    bad_fw.inject_mock_data(hex_of(kNormal, sizeof(kNormal)));
+    bad_fw.loop();
+    bad_fw.inject_mock_data(hex_of(enable_ack, sizeof(enable_ack)));
+    bad_fw.loop();
+    const uint8_t fw_fail[] = {0xFD, 0xFC, 0xFB, 0xFA, 0x04, 0x00, 0xA0, 0x01, 0x01, 0x00, 0x04, 0x03, 0x02, 0x01};
+    const size_t before_end = bad_fw.tx.size();
+    bad_fw.inject_mock_data(hex_of(fw_fail, sizeof(fw_fail)));
+    bad_fw.loop();
+    expect(bad_fw.mwcp_radar_firmware_version() == nullptr, "failed LD2412 firmware ACK leaves version unknown");
+    expect(bad_fw.tx.size() == before_end + sizeof(end) &&
+               std::memcmp(bad_fw.tx.data() + before_end, end, sizeof(end)) == 0,
+           "failed LD2412 firmware ACK sends end-config cleanup");
+  }
+  {
+    ld2412_test_millis() = 2000;
+    esphome::ld2412::ld2412Component short_fw;
+    short_fw.setup();
+    short_fw.loop();
+    short_fw.inject_mock_data(hex_of(kNormal, sizeof(kNormal)));
+    short_fw.loop();
+    short_fw.inject_mock_data(hex_of(enable_ack, sizeof(enable_ack)));
+    short_fw.loop();
+    const uint8_t fw_short[] = {0xFD, 0xFC, 0xFB, 0xFA, 0x0A, 0x00, 0xA0, 0x01, 0x00, 0x00,
+                                0x12, 0x24, 0x10, 0x01, 0x10, 0x18, 0x04, 0x03, 0x02, 0x01};
+    const size_t before_end = short_fw.tx.size();
+    short_fw.inject_mock_data(hex_of(fw_short, sizeof(fw_short)));
+    short_fw.loop();
+    expect(short_fw.mwcp_radar_firmware_version() == nullptr, "truncated LD2412 firmware ACK is rejected");
+    expect(short_fw.tx.size() == before_end + sizeof(end), "truncated LD2412 firmware ACK cleans up with end-config");
+  }
 
   // A module that never reported since boot is silent since our own boot.
   ld2412_test_millis() = 100;
