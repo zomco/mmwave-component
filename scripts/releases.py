@@ -13,6 +13,12 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 VERSION = re.compile(r"^v?\d+\.\d+\.\d+-(alpha|beta)\.\d+$")
+STABLE_VERSION = re.compile(r"^v\d+\.\d+\.\d+$")
+# First public set. LD2451 stays out until a real vehicle test exists.
+PUBLIC_IDS = (
+    "r60abd1", "ld2450", "ld2452", "ld2453", "ld2454",
+    "ld2410b", "ld2410c", "ld2411s", "ld2412", "ld2420", "rd03e",
+)
 
 
 def read(path):
@@ -38,9 +44,17 @@ def safe_path(value):
 
 
 def channel(version):
-    match = VERSION.fullmatch(version)
+    """alpha / beta keep their historical tags. stable is a separate vX.Y.Z tag.
+
+    Stable is software-verified only until a maintainer records hardware
+    evidence. It never inherits Beta's hardware_tested flag and never becomes
+    the stable OTA alias by itself.
+    """
+    if isinstance(version, str) and STABLE_VERSION.fullmatch(version):
+        return "stable"
+    match = VERSION.fullmatch(version) if isinstance(version, str) else None
     if not match:
-        raise ValueError("Use vX.Y.Z-alpha.N or vX.Y.Z-beta.N")
+        raise ValueError("Use vX.Y.Z-alpha.N, vX.Y.Z-beta.N, or vX.Y.Z")
     return match[1]
 
 
@@ -76,15 +90,25 @@ def candidate_channel(version):
 
 
 def catalog(root=ROOT):
+    """Public firmware targets come from release-targets.json, not README.md.
+
+    The user README no longer carries a progress table. A Completed row here
+    is the build/publish decision. The public set is exactly the first eleven
+    models; LD2451 must not appear.
+    """
     data = read(root / "release-targets.json")
-    status = (root / "README.md").read_text(encoding="utf-8")
     models = []
+    seen = set()
     for radar in data["radars"]:
         if radar["status"] != "Completed":
             continue
-        row = rf"(?mi)^\|\s*{re.escape(radar['name'])}\s*\|[^\n]*\|\s*Completed\s*\|\s*$"
-        if not re.search(row, status):
-            raise ValueError(f"{radar['name']} is not Completed in README.md")
+        if radar["id"] in seen:
+            raise ValueError(f"Duplicate target id: {radar['id']}")
+        if radar["id"] == "ld2451":
+            raise ValueError("LD2451 is not a public firmware target")
+        if radar["id"] not in PUBLIC_IDS:
+            raise ValueError(f"{radar['id']} is not in the public set")
+        seen.add(radar["id"])
         if radar["dimension"] not in ("1D", "2D") or radar["chipFamily"] != "ESP32-C3":
             raise ValueError("Unsupported dimension or chip")
         config = root / safe_path(radar["config"])
@@ -94,6 +118,8 @@ def catalog(root=ROOT):
         if not re.search(r"(?m)^\s+tx_pin:\s+GPIO21\b", core) or not re.search(r"(?m)^\s+rx_pin:\s+GPIO20\b", core):
             raise ValueError("ESP32-C3 UART must be TX21/RX20")
         models.append(radar)
+    if set(seen) != set(PUBLIC_IDS):
+        raise ValueError(f"Public set mismatch: {sorted(seen)}")
     if not models:
         raise ValueError("No Completed models")
     for board in data["boards"]:
@@ -103,8 +129,9 @@ def catalog(root=ROOT):
 
 
 def stamp(config, version):
-    if channel(version) != "alpha":
-        raise ValueError("Only Alpha builds; Beta promotes tested bytes")
+    ch = channel(version)
+    if ch not in ("alpha", "stable"):
+        raise ValueError("Only Alpha or Stable builds; Beta promotes tested Alpha bytes")
     path = ROOT / safe_path(config)
     text = path.read_text(encoding="utf-8")
     text, count = re.subn(r'(?m)^(\s*version:\s*)["\']?dev["\']?(\s*(?:#.*)?)$', lambda m: f'{m[1]}"{version}"{m[2]}', text)
@@ -129,9 +156,16 @@ def stamp(config, version):
 def metadata(version, commit, esphome):
     if not re.fullmatch(r"[a-f0-9]{40}", commit):
         raise ValueError("A full source commit is required")
-    return {"schemaVersion": 1, "id": version, "version": version, "channel": channel(version),
+    ch = channel(version)
+    meta = {"schemaVersion": 1, "id": version, "version": version, "channel": ch,
             "binaryVersion": version, "sourceCommit": commit, "esphomeVersion": esphome,
             "publishedAt": datetime.now(timezone.utc).isoformat(), "firmware": [], "files": {}}
+    # Software status and hardware status stay separate. A Stable candidate
+    # built here has not been tested on hardware.
+    if ch == "stable":
+        meta["hardwareTested"] = False
+        meta["hardwareTestEvidence"] = ""
+    return meta
 
 
 def referenced_files(manifest):
@@ -187,8 +221,8 @@ def find_build_manifest(build_dir, radar_id):
 
 
 def package(build_dir, output, version, commit, esphome):
-    if channel(version) != "alpha" or not re.fullmatch(r"\d+\.\d+\.\d+", esphome):
-        raise ValueError("Alpha needs a pinned numeric ESPHome version")
+    if channel(version) not in ("alpha", "stable") or not re.fullmatch(r"\d+\.\d+\.\d+", esphome):
+        raise ValueError("Alpha or Stable needs a pinned numeric ESPHome version")
     models, boards = catalog()
     meta = metadata(version, commit, esphome)
     output = Path(output)
@@ -222,10 +256,19 @@ def validate_bundle(meta, bundle_path):
         raise ValueError("Invalid release metadata")
     if not re.fullmatch(r"[a-f0-9]{40}", meta["sourceCommit"]):
         raise ValueError("Invalid source commit")
-    if channel(meta["binaryVersion"]) != "alpha":
-        raise ValueError("Only Alpha binaries may be built or promoted")
-    if meta["channel"] == "alpha" and meta["binaryVersion"] != meta["version"]:
-        raise ValueError("Alpha binary version mismatch")
+    binary_channel = channel(meta["binaryVersion"])
+    if binary_channel not in ("alpha", "stable"):
+        raise ValueError("Only Alpha or Stable binaries may be built or promoted")
+    if meta["channel"] in ("alpha", "stable") and meta["binaryVersion"] != meta["version"]:
+        raise ValueError("Built binary version mismatch")
+    if meta["channel"] == "stable":
+        # A missing flag is not "tested". Only an explicit false is accepted
+        # for a software-only Stable build. True requires non-empty evidence
+        # and is never written by package().
+        if meta.get("hardwareTested") is True and not str(meta.get("hardwareTestEvidence", "")).strip():
+            raise ValueError("hardwareTested requires evidence")
+        if meta.get("hardwareTested") not in (True, False):
+            raise ValueError("Stable must record hardwareTested true or false")
     if meta["channel"] == "beta" and (meta.get("promotedFrom") != meta["binaryVersion"] or not meta.get("hardwareTestEvidence", "").strip()):
         raise ValueError("Beta requires a tested Alpha provenance")
     datetime.fromisoformat(meta["publishedAt"].replace("Z", "+00:00"))
@@ -287,7 +330,7 @@ def gh(*args):
 
 
 def download_release(repo, tag, directory):
-    if not VERSION.fullmatch(tag):
+    if channel(tag) not in ("alpha", "beta", "stable"):
         raise ValueError("Invalid tag")
     Path(directory).mkdir(parents=True, exist_ok=True)
     gh("release", "download", tag, "--repo", repo, "--pattern", "release.json", "--pattern", "firmware-bundle.zip", "--dir", str(directory))

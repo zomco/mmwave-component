@@ -7,10 +7,10 @@ on:
       channel:
         description: Release channel
         type: choice
-        options: [alpha, beta]
+        options: [alpha, beta, stable]
         required: true
       version:
-        description: 'New tag: vX.Y.Z-alpha.N or vX.Y.Z-beta.N'
+        description: 'New tag: vX.Y.Z-alpha.N, vX.Y.Z-beta.N, or vX.Y.Z (stable, software-verified only)'
         type: string
         required: true
       esphome_version:
@@ -58,9 +58,11 @@ jobs:
           from scripts.releases import channel
           e = os.environ
           assert channel(e['VERSION']) == e['CHANNEL'], 'Version/channel mismatch'
-          if e['CHANNEL'] == 'alpha':
+          if e['CHANNEL'] in ('alpha', 'stable'):
               from scripts.apply_esphome_patch import PINNED_VERSION
               assert e['ESPHOME'] == PINNED_VERSION, 'Use the scan-ownership validated ESPHome version'
+              # Stable is a software channel. The workflow never sets
+              # hardware_tested; a maintainer records that separately.
           else:
               assert channel(e['ALPHA']) == 'alpha', 'Choose a published Alpha'
               assert e['TESTED'] == 'true' and e['EVIDENCE'].strip(), 'Hardware acceptance required'
@@ -75,7 +77,7 @@ jobs:
         run: echo "configs=$(python3 scripts/releases.py catalog)" >> "$GITHUB_OUTPUT"
 
   build:
-    if: inputs.channel == 'alpha'
+    if: inputs.channel == 'alpha' || inputs.channel == 'stable'
     needs: prepare
     runs-on: ubuntu-latest
     strategy:
@@ -124,7 +126,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
-        if: inputs.channel == 'alpha'
+        if: inputs.channel == 'alpha' || inputs.channel == 'stable'
         with:
           pattern: firmware-*
           path: firmware/

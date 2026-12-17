@@ -465,7 +465,8 @@ class ReleaseTests(unittest.TestCase):
         self.assertTrue(all(b['uart'] == {'tx': 21, 'rx': 20} for b in boards))
 
     def test_version_validation(self):
-        for value in ('dev', 'latest', 'v1.0.0', 'v1.0.0-nightly.1', '../alpha', 'v1.0.0-alpha.1;echo hi'):
+        self.assertEqual(r.channel('v1.0.0'), 'stable')
+        for value in ('dev', 'latest', 'v1.0.0-nightly.1', '../alpha', 'v1.0.0-alpha.1;echo hi', '1.0.0', 'v1.0'):
             with self.subTest(value=value), self.assertRaises(ValueError): r.channel(value)
 
     def test_all_shared_radar_configs_use_the_same_c3_uart(self):
@@ -476,6 +477,19 @@ class ReleaseTests(unittest.TestCase):
             with self.subTest(model=core.stem):
                 self.assertRegex(content, r'(?m)^\s+tx_pin:\s+GPIO21\b')
                 self.assertRegex(content, r'(?m)^\s+rx_pin:\s+GPIO20\b')
+
+    def test_stable_package_records_untested_hardware(self):
+        dest = self.root / 'stable'
+        for build in (self.build, self.ld2450_build, self.ld2410c_build, self.ld2410b_build, self.ld2420_build, self.ld2452_build, self.ld2453_build, self.ld2454_build, self.ld2411s_build, self.rd03e_build, self.ld2412_build):
+            manifest = r.read(build / 'manifest.json')
+            manifest['version'] = 'v1.0.0'
+            r.write(build / 'manifest.json', manifest)
+        r.package(self.root / 'build', dest, 'v1.0.0', 'b' * 40, '2026.9.1')
+        meta = r.read(dest / 'release.json')
+        self.assertEqual(meta['channel'], 'stable')
+        self.assertIs(meta['hardwareTested'], False)
+        self.assertEqual(meta['hardwareTestEvidence'], '')
+        r.validate_bundle(meta, dest / 'firmware-bundle.zip')
 
     def test_package_checks_factory_and_ota(self):
         dest = self.package()
@@ -937,6 +951,7 @@ class Ld2454FactoryStampTest(unittest.TestCase):
         self.assertNotIn('esp32_improv', '\n'.join(active))
         readme = (ROOT / 'README.md').read_text(encoding='utf-8')
         self.assertIn('BLE Improv provisioning is not available', readme)
+        self.assertNotIn('| Completed |', readme)
 
     def test_ld2411s_core_keeps_radar_uart_pins_free_of_the_console_driver(self):
         """UART0 shares GPIO21/GPIO20 with the radar; the logger must not drive it."""
@@ -1415,8 +1430,8 @@ class Ld2412FactoryStampTest(unittest.TestCase):
         self.assertEqual(entry['config'], self.FACTORY_REL)
         models, _boards = r.catalog()
         self.assertEqual([m['id'] for m in models][-1], 'ld2412')
-        readme = (ROOT / 'README.md').read_text(encoding='utf-8')
-        self.assertRegex(readme, r'(?mi)^\|\s*LD2412\s*\|[^\n]*\|\s*Completed\s*\|\s*$')
+        self.assertEqual({m['id'] for m in models}, set(r.PUBLIC_IDS))
+        self.assertNotIn('ld2451', {m['id'] for m in models})
 
     def test_factory_has_no_ble_improv(self):
         text = (ROOT / self.FACTORY_REL).read_text(encoding='utf-8')
