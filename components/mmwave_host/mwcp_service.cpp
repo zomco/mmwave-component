@@ -2249,8 +2249,10 @@ void Service::poll(uint32_t now_ms) {
   telem_gap_ms_ = static_cast<int>(telem_gap);
   if (sub_telemetry_ && session_live_ && radar_ && (!stream_sent_[0] || now_ms - stream_last_ms_[0] >= telem_gap)) {
     // Static scratch: poll() runs from the main loop task whose default stack
-    // cannot hold 1.8 KiB of serialization locals on top of the loop depth.
-    static char body[1900];
+    // cannot hold the serialization locals on top of the loop depth. The wire
+    // limit is mwcp::kMaxPayload (4096); three targets, every metric and a full
+    // gate frame stay under 2600, so nothing is silently dropped.
+    static char body[2600];
     const TelemetryShape shape = telemetry_shape(*radar_, now_ms);
     const bool known_presence = shape.known_presence;
     const bool present = shape.present;
@@ -2258,7 +2260,7 @@ void Service::poll(uint32_t now_ms) {
     const char *presence_value = shape.presence_value;
     const char *presence_q = shape.presence_quality;
     const char *targets_q = shape.targets_quality;
-    static char metrics[960];
+    static char metrics[1400];
     metrics[0] = 0;
     auto add_metric = [&](const char *key, bool known, bool unsupported, double value, uint32_t sample_ms,
                           bool integral) {
