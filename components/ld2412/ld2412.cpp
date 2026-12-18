@@ -601,6 +601,15 @@ void ld2412Component::handle_periodic_data_(size_t frame_len) {
     this->areas_.update_bands(located, in_boundary, range_cm, speed, millis());
     sample.has_enhanced = true;
     sample.enhanced_presence = (this->boundary_gates_presence_ && have_position) ? (presence && in_boundary) : presence;
+    if (engineering_mode) {
+      // Table 15: 14 moving gates at offset 17, 14 still gates at offset 31.
+      const uint8_t gates = TOTAL_GATES > 16 ? 16 : TOTAL_GATES;
+      sample.gate_n = gates;
+      for (uint8_t i = 0; i < gates; i++) {
+        sample.gate_move[i] = this->buffer_data_[17 + i];
+        sample.gate_still[i] = this->buffer_data_[31 + i];
+      }
+    }
     mwcp_host::note_band_areas(sample, this->areas_);
     this->emit_mwcp_(sample);
   }
