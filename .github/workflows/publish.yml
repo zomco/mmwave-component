@@ -162,6 +162,8 @@ jobs:
           notes = f"Channel: {m['channel']}\nSource: {m['sourceCommit']}\nBinary version: {m['binaryVersion']}\nESPHome: {m['esphomeVersion']}\n"
           if m['channel'] == 'beta':
               notes += f"\nPromoted unchanged from {m['promotedFrom']}. Device/OTA version remains {m['binaryVersion']}.\n\nHardware acceptance:\n{m['hardwareTestEvidence']}\n"
+          elif m['channel'] == 'stable' and m.get('hardwareTested') is not True:
+              notes += "\nSoftware release only. This build has not been accepted on real radar hardware and does not replace a tested Beta.\n"
           Path('release/notes.md').write_text(notes)
           PY
           commit=$(python3 -c "import json; print(json.load(open('release/release.json'))['sourceCommit'])")
