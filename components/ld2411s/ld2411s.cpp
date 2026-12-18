@@ -79,6 +79,13 @@ void LD2411SComponent::loop() {
     }
     this->areas_.update_bands(false, false, 0.f, 0.f, now);
     this->publish_areas_();
+    if (this->last_rx_ms_ != 0 && !this->link_expired_sent_) {
+      this->link_expired_sent_ = true;
+      mwcp_host::MwcpSample expired;
+      expired.sample_ms = now;
+      expired.link_expired = true;
+      this->emit_mwcp_(expired);
+    }
   }
 
   while (this->available()) {
@@ -341,6 +348,7 @@ void LD2411SComponent::process_packet_() {
     sample.has_enhanced = true;
     sample.enhanced_presence = this->boundary_gates_presence_ ? (detected && pos.in_boundary) : detected;
     mwcp_host::note_band_areas(sample, this->areas_);
+    this->link_expired_sent_ = false;
     this->emit_mwcp_(sample);
   }
   if (now_ms - this->last_publish_ms_ < 1000) {

@@ -128,6 +128,13 @@ void LD2453Component::check_stale_() {
     this->area_samples_[i] = {};
   }
   this->publish_areas_();
+  if (!this->link_expired_sent_) {
+    this->link_expired_sent_ = true;
+    mwcp_host::MwcpSample expired;
+    expired.sample_ms = now;
+    expired.link_expired = true;
+    this->emit_mwcp_(expired);
+  }
 }
 
 /**
@@ -576,6 +583,7 @@ void LD2453Component::process_packet_() {
   sample.target_count = count;
   sample.presence = any_active;
   mwcp_host::note_areas(sample, this->areas_);
+  this->link_expired_sent_ = false;
   this->emit_mwcp_(sample);
 }
 

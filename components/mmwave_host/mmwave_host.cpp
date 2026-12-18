@@ -380,6 +380,48 @@ void MwcpHost::setup() {
         return radar->mwcp_reset_module();
       },
       radar_);
+  mwcp_host::RadarPort radar_port{};
+  radar_port.user = radar_;
+  radar_port.op_caps = [](void *user) -> uint32_t {
+    auto *radar = static_cast<MwcpRadar *>(user);
+    return radar ? radar->mwcp_radar_op_caps() : 0;
+  };
+  radar_port.start_op = [](void *user, const mwcp_host::RadarOpRequest &req, uint32_t now_ms, char *err_code,
+                           size_t err_code_cap, char *err_field, size_t err_field_cap, char *err_msg,
+                           size_t err_msg_cap) -> bool {
+    auto *radar = static_cast<MwcpRadar *>(user);
+    if (!radar) {
+      if (err_code && err_code_cap > 0)
+        snprintf(err_code, err_code_cap, "RADAR_UNAVAILABLE");
+      return false;
+    }
+    return radar->mwcp_radar_start_op(req, now_ms, err_code, err_code_cap, err_field, err_field_cap, err_msg,
+                                      err_msg_cap);
+  };
+  radar_port.poll_op = [](void *user, uint32_t now_ms, char *stage, size_t stage_cap, char *err_code,
+                          size_t err_code_cap) -> mwcp_host::RadarOpPoll {
+    auto *radar = static_cast<MwcpRadar *>(user);
+    return radar ? radar->mwcp_radar_poll_op(now_ms, stage, stage_cap, err_code, err_code_cap)
+                 : mwcp_host::RadarOpPoll::kIdle;
+  };
+  radar_port.on_session_end = [](void *user, uint32_t now_ms) {
+    auto *radar = static_cast<MwcpRadar *>(user);
+    if (radar)
+      radar->mwcp_on_session_end(now_ms);
+  };
+  radar_port.revision = [](void *user) -> uint32_t {
+    auto *radar = static_cast<MwcpRadar *>(user);
+    return radar ? radar->mwcp_radar_op_revision() : 0;
+  };
+  radar_port.format_status = [](void *user, uint32_t now_ms, char *out, size_t cap) -> int {
+    auto *radar = static_cast<MwcpRadar *>(user);
+    return radar ? radar->mwcp_radar_format_status(now_ms, out, cap) : 0;
+  };
+  radar_port.sync_thresholds = [](void *user, mwcp_host::RadarView *view) -> bool {
+    auto *radar = static_cast<MwcpRadar *>(user);
+    return radar ? radar->mwcp_radar_sync_thresholds(view) : false;
+  };
+  service_.set_radar_port(radar_port);
   service_.load_storage();
   // ESPHome runs setup in descending priority. The merged on_boot trigger is
   // -100 and has already restored install, the outer boundary and the host
@@ -400,11 +442,13 @@ void MwcpHost::setup() {
             // 0x80 0x01 report or a 0x80 0x81 query reply, nothing else.
             mwcp_host::apply_observation(self->radar_view_, sample.r60_kind, sample.presence, sample.distance_cm,
                                          sample.r60_local_x, sample.r60_local_y, sample.local_z_cm, sample.r60_room_x,
-                                         sample.r60_room_y, sample.r60_in_boundary, sample.r60_rate, sample.sample_ms);
+                                         sample.r60_room_y, sample.r60_in_boundary, sample.r60_rate, sample.sample_ms,
+                                         sample.has_area_ready, sample.area_ready);
           } else {
             mwcp_host::apply_frame(self->radar_view_, sample);
           }
-          self->service().note_observation();
+          if (!sample.link_expired)
+            self->service().note_observation();
         },
         this);
     last_radar_fw_rev_ = radar_->mwcp_radar_firmware_revision();

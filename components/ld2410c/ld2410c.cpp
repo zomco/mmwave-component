@@ -29,15 +29,6 @@ static constexpr uint8_t CMD_QUERY_LIGHT_CTRL = 0xAE;   // 2.2.19
 static constexpr uint8_t CMD_NOISE_FLOOR = 0x0B;        // 2.2.20
 static constexpr uint8_t CMD_QUERY_NOISE_FLOOR = 0x1B;  // 2.2.21
 
-// Timings for one configuration session. The radar has to answer the
-// enable-config command before it will look at anything else, and 2.2.3 /
-// 2.2.7 write to flash. Staging these through loop() rather than delay()
-// keeps the component inside ESPHome's 30 ms budget — the previous inline
-// delay(50) chain stalled it for 150 ms on every boot.
-static const uint32_t CONFIG_OPEN_MS = 100;
-static const uint32_t COMMAND_SETTLE_MS = 250;
-static const uint32_t CONFIG_CLOSE_MS = 100;
-
 // Header & Footer size
 static constexpr uint8_t HEADER_FOOTER_SIZE = 4;
 static constexpr uint8_t CMD_FRAME_HEADER[HEADER_FOOTER_SIZE] = {0xFD, 0xFC, 0xFB, 0xFA};
@@ -170,6 +161,13 @@ void LD2410CComponent::check_uart_stale_(uint32_t now) {
     this->in_boundary_sensor_->publish_state(false);
   this->areas_.update_bands(false, false, 0.f, 0.f, now);
   this->publish_areas_();
+  if (!this->link_expired_sent_) {
+    this->link_expired_sent_ = true;
+    mwcp_host::MwcpSample expired;
+    expired.sample_ms = now;
+    expired.link_expired = true;
+    this->emit_mwcp_(expired);
+  }
 }
 
 void LD2410CComponent::readline_(int readch) {
@@ -228,43 +226,287 @@ void LD2410CComponent::enqueue_command_(uint8_t command, const uint8_t *command_
   this->command_queue_.push_back(std::move(pending));
 }
 
+static constexpr uint32_t CMD_ACK_TIMEOUT_MS = 350;
+static constexpr uint8_t CMD_MAX_TRIES = 2;
+
+void LD2410CComponent::fail_op_(const char *code, uint32_t now) {
+  (void) now;
+  if (this->op_kind_ == OpKind::kNone)
+    return;
+  this->op_stage_ = OpStage::kIdle;
+  this->op_result_ = mwcp_host::RadarOpPoll::kFailed;
+  this->op_has_error_ = true;
+  std::snprintf(this->op_error_code_, sizeof(this->op_error_code_), "%s", code);
+  this->op_kind_ = OpKind::kNone;
+  this->op_rev_++;
+}
+
+bool LD2410CComponent::compare_params_readback_() const {
+  if (this->op_req_.has_max_moving_gate && this->max_moving_gate_ != this->expected_max_move_)
+    return false;
+  if (this->op_req_.has_max_still_gate && this->max_still_gate_ != this->expected_max_still_)
+    return false;
+  if (this->op_req_.has_unmanned_duration_s && this->unmanned_duration_ != this->expected_unmanned_)
+    return false;
+  for (uint8_t i = 0; i < TOTAL_GATES; i++) {
+    if ((this->op_req_.gate_move_mask & (1u << i)) != 0 && this->move_sensitivity_[i] != this->expected_move_th_[i])
+      return false;
+    if ((this->op_req_.gate_still_mask & (1u << i)) != 0 && this->still_sensitivity_[i] != this->expected_still_th_[i])
+      return false;
+  }
+  return true;
+}
+
+void LD2410CComponent::queue_params_set_writes_() {
+  this->expected_max_move_ =
+      this->op_req_.has_max_moving_gate ? static_cast<uint8_t>(this->op_req_.max_moving_gate) : this->max_moving_gate_;
+  this->expected_max_still_ =
+      this->op_req_.has_max_still_gate ? static_cast<uint8_t>(this->op_req_.max_still_gate) : this->max_still_gate_;
+  this->expected_unmanned_ = this->op_req_.has_unmanned_duration_s
+                                 ? static_cast<uint16_t>(this->op_req_.unmanned_duration_s)
+                                 : this->unmanned_duration_;
+  this->expected_move_th_ = this->move_sensitivity_;
+  this->expected_still_th_ = this->still_sensitivity_;
+  for (uint8_t i = 0; i < TOTAL_GATES; i++) {
+    if (this->op_req_.gate_move_mask & (1u << i))
+      this->expected_move_th_[i] = static_cast<uint8_t>(this->op_req_.gate_move_val[i]);
+    if (this->op_req_.gate_still_mask & (1u << i))
+      this->expected_still_th_[i] = static_cast<uint8_t>(this->op_req_.gate_still_val[i]);
+  }
+  if (this->op_req_.has_max_moving_gate || this->op_req_.has_max_still_gate || this->op_req_.has_unmanned_duration_s) {
+    const uint8_t value[18] = {
+        0x00,
+        0x00,
+        this->expected_max_move_,
+        0x00,
+        0x00,
+        0x00,
+        0x01,
+        0x00,
+        this->expected_max_still_,
+        0x00,
+        0x00,
+        0x00,
+        0x02,
+        0x00,
+        static_cast<uint8_t>(this->expected_unmanned_ & 0xFF),
+        static_cast<uint8_t>((this->expected_unmanned_ >> 8) & 0xFF),
+        0x00,
+        0x00,
+    };
+    this->enqueue_command_(CMD_SET_MAX_GATES, value, sizeof(value));
+  }
+  const uint16_t gate_mask = this->op_req_.gate_move_mask | this->op_req_.gate_still_mask;
+  for (uint8_t i = 0; i < TOTAL_GATES; i++) {
+    if ((gate_mask & (1u << i)) == 0)
+      continue;
+    const uint8_t value[18] = {
+        0x00, 0x00, i,
+        0x00, 0x00, 0x00,
+        0x01, 0x00, this->expected_move_th_[i],
+        0x00, 0x00, 0x00,
+        0x02, 0x00, this->expected_still_th_[i],
+        0x00, 0x00, 0x00,
+    };
+    this->enqueue_command_(CMD_SET_SENSITIVITY, value, sizeof(value));
+  }
+  this->enqueue_command_(CMD_QUERY_PARAMS, nullptr, 0);
+}
+
 void LD2410CComponent::service_command_queue_(uint32_t now) {
   if (this->command_phase_ == CommandPhase::IDLE && this->command_queue_.empty())
     return;
-  if (now < this->command_next_ms_)
-    return;
 
-  // Hold the watchdog off for the whole session, not just the current step.
-  this->config_session_until_ = now + CONFIG_OPEN_MS + COMMAND_SETTLE_MS + CONFIG_CLOSE_MS + UART_STALE_TIMEOUT_MS;
+  if (this->command_phase_ != CommandPhase::IDLE)
+    this->config_session_until_ = now + CMD_ACK_TIMEOUT_MS + UART_STALE_TIMEOUT_MS;
+
+  const uint8_t enable_value[2] = {0x01, 0x00};
 
   switch (this->command_phase_) {
     case CommandPhase::IDLE: {
-      const uint8_t enable_value[2] = {0x01, 0x00};
+      this->cmd_ack_seen_ = false;
+      this->cmd_tries_ = 0;
+      this->active_cmd_ = CMD_ENABLE_CONF;
       this->write_command_frame_(CMD_ENABLE_CONF, enable_value, sizeof(enable_value));
       this->command_phase_ = CommandPhase::CONFIG_OPEN;
-      this->command_next_ms_ = now + CONFIG_OPEN_MS;
+      this->command_next_ms_ = now + CMD_ACK_TIMEOUT_MS;
+      this->config_session_until_ = now + CMD_ACK_TIMEOUT_MS + UART_STALE_TIMEOUT_MS;
       break;
     }
     case CommandPhase::CONFIG_OPEN: {
-      const PendingCommand &pending = this->command_queue_.front();
-      this->write_command_frame_(pending.command, pending.value.empty() ? nullptr : pending.value.data(),
-                                 static_cast<uint8_t>(pending.value.size()));
-      this->command_phase_ = CommandPhase::COMMAND_SENT;
-      this->command_next_ms_ = now + COMMAND_SETTLE_MS;
-      break;
+      if (this->cmd_ack_seen_ && this->cmd_ack_cmd_ == CMD_ENABLE_CONF) {
+        this->cmd_ack_seen_ = false;
+        if (!this->cmd_ack_ok_) {
+          this->command_queue_.clear();
+          this->write_command_frame_(CMD_DISABLE_CONF, nullptr, 0);
+          this->active_cmd_ = CMD_DISABLE_CONF;
+          this->command_phase_ = CommandPhase::CLEANUP;
+          this->command_next_ms_ = now + CMD_ACK_TIMEOUT_MS;
+          this->fail_op_("ACK_FAILED", now);
+          return;
+        }
+        if (this->command_queue_.empty()) {
+          this->write_command_frame_(CMD_DISABLE_CONF, nullptr, 0);
+          this->active_cmd_ = CMD_DISABLE_CONF;
+          this->command_phase_ = CommandPhase::CLOSING;
+          this->command_next_ms_ = now + CMD_ACK_TIMEOUT_MS;
+          this->cmd_tries_ = 0;
+          return;
+        }
+        const PendingCommand &pending = this->command_queue_.front();
+        this->active_cmd_ = pending.command;
+        this->cmd_tries_ = 0;
+        if (this->op_kind_ == OpKind::kParamsSet) {
+          this->op_stage_ = pending.command == CMD_QUERY_PARAMS
+                                ? (this->op_stage_ == OpStage::kPrereading ? OpStage::kPrereading : OpStage::kVerifying)
+                                : OpStage::kWriting;
+          this->op_rev_++;
+        } else if (this->op_kind_ == OpKind::kParamsRead) {
+          this->op_stage_ = OpStage::kVerifying;
+          this->op_rev_++;
+        }
+        this->write_command_frame_(pending.command, pending.value.empty() ? nullptr : pending.value.data(),
+                                   static_cast<uint8_t>(pending.value.size()));
+        this->command_phase_ = CommandPhase::COMMAND_SENT;
+        this->command_next_ms_ = now + CMD_ACK_TIMEOUT_MS;
+        return;
+      }
+      if (this->cmd_ack_seen_) {
+        this->cmd_ack_seen_ = false;
+        return;
+      }
+      if (static_cast<int32_t>(now - this->command_next_ms_) < 0)
+        return;
+      if (this->cmd_tries_++ < CMD_MAX_TRIES - 1) {
+        this->write_command_frame_(CMD_ENABLE_CONF, enable_value, sizeof(enable_value));
+        this->command_next_ms_ = now + CMD_ACK_TIMEOUT_MS;
+        return;
+      }
+      this->command_queue_.clear();
+      this->write_command_frame_(CMD_DISABLE_CONF, nullptr, 0);
+      this->active_cmd_ = CMD_DISABLE_CONF;
+      this->command_phase_ = CommandPhase::CLEANUP;
+      this->command_next_ms_ = now + CMD_ACK_TIMEOUT_MS;
+      this->fail_op_("ACK_TIMEOUT", now);
+      return;
     }
     case CommandPhase::COMMAND_SENT: {
-      this->command_queue_.erase(this->command_queue_.begin());
-      if (this->command_queue_.empty()) {
-        // 协议 2.2.2：结束配置命令的命令值为「无」，不得携带数据
-        this->write_command_frame_(CMD_DISABLE_CONF, nullptr, 0);
-        this->command_phase_ = CommandPhase::IDLE;
-        this->command_next_ms_ = now + CONFIG_CLOSE_MS;
-      } else {
-        this->command_phase_ = CommandPhase::CONFIG_OPEN;
-        this->command_next_ms_ = now;
+      if (this->cmd_ack_seen_) {
+        const bool match = (this->cmd_ack_cmd_ == this->active_cmd_);
+        const bool ok = this->cmd_ack_ok_;
+        this->cmd_ack_seen_ = false;
+        if (!match)
+          return;
+        if (!ok) {
+          this->command_queue_.clear();
+          this->write_command_frame_(CMD_DISABLE_CONF, nullptr, 0);
+          this->active_cmd_ = CMD_DISABLE_CONF;
+          this->command_phase_ = CommandPhase::CLEANUP;
+          this->command_next_ms_ = now + CMD_ACK_TIMEOUT_MS;
+          this->fail_op_("ACK_FAILED", now);
+          return;
+        }
+        const uint8_t finished_cmd = this->active_cmd_;
+        if (!this->command_queue_.empty())
+          this->command_queue_.erase(this->command_queue_.begin());
+        if (this->op_kind_ == OpKind::kParamsSet && finished_cmd == CMD_QUERY_PARAMS) {
+          if (this->op_stage_ == OpStage::kPrereading) {
+            this->queue_params_set_writes_();
+          } else if (!this->compare_params_readback_()) {
+            this->command_queue_.clear();
+            this->write_command_frame_(CMD_DISABLE_CONF, nullptr, 0);
+            this->active_cmd_ = CMD_DISABLE_CONF;
+            this->command_phase_ = CommandPhase::CLEANUP;
+            this->command_next_ms_ = now + CMD_ACK_TIMEOUT_MS;
+            this->fail_op_("READBACK_MISMATCH", now);
+            return;
+          }
+        }
+        if (this->command_queue_.empty()) {
+          this->write_command_frame_(CMD_DISABLE_CONF, nullptr, 0);
+          this->active_cmd_ = CMD_DISABLE_CONF;
+          this->command_phase_ = CommandPhase::CLOSING;
+          this->command_next_ms_ = now + CMD_ACK_TIMEOUT_MS;
+          this->cmd_tries_ = 0;
+          if (this->op_kind_ != OpKind::kNone) {
+            this->op_stage_ = OpStage::kClosing;
+            this->op_rev_++;
+          }
+        } else {
+          const PendingCommand &next = this->command_queue_.front();
+          this->active_cmd_ = next.command;
+          this->cmd_tries_ = 0;
+          if (this->op_kind_ == OpKind::kParamsSet) {
+            this->op_stage_ =
+                next.command == CMD_QUERY_PARAMS
+                    ? (this->op_stage_ == OpStage::kPrereading ? OpStage::kPrereading : OpStage::kVerifying)
+                    : OpStage::kWriting;
+            this->op_rev_++;
+          }
+          this->write_command_frame_(next.command, next.value.empty() ? nullptr : next.value.data(),
+                                     static_cast<uint8_t>(next.value.size()));
+          this->command_next_ms_ = now + CMD_ACK_TIMEOUT_MS;
+        }
+        return;
       }
-      break;
+      if (static_cast<int32_t>(now - this->command_next_ms_) < 0)
+        return;
+      if (this->cmd_tries_++ < CMD_MAX_TRIES - 1 && !this->command_queue_.empty()) {
+        const PendingCommand &retry = this->command_queue_.front();
+        this->write_command_frame_(retry.command, retry.value.empty() ? nullptr : retry.value.data(),
+                                   static_cast<uint8_t>(retry.value.size()));
+        this->command_next_ms_ = now + CMD_ACK_TIMEOUT_MS;
+        return;
+      }
+      this->command_queue_.clear();
+      this->write_command_frame_(CMD_DISABLE_CONF, nullptr, 0);
+      this->active_cmd_ = CMD_DISABLE_CONF;
+      this->command_phase_ = CommandPhase::CLEANUP;
+      this->command_next_ms_ = now + CMD_ACK_TIMEOUT_MS;
+      this->fail_op_("ACK_TIMEOUT", now);
+      return;
+    }
+    case CommandPhase::CLOSING: {
+      if (this->cmd_ack_seen_) {
+        const bool match = (this->cmd_ack_cmd_ == CMD_DISABLE_CONF);
+        const bool ok = this->cmd_ack_ok_;
+        this->cmd_ack_seen_ = false;
+        if (!match)
+          return;
+        this->command_phase_ = CommandPhase::IDLE;
+        this->config_session_until_ = now;
+        if (!ok) {
+          this->fail_op_("CONFIG_EXIT_FAILED", now);
+        } else if (this->op_kind_ != OpKind::kNone) {
+          this->op_stage_ = OpStage::kIdle;
+          this->op_result_ = mwcp_host::RadarOpPoll::kSucceeded;
+          this->op_has_error_ = false;
+          this->op_error_code_[0] = '\0';
+          this->op_kind_ = OpKind::kNone;
+          this->op_rev_++;
+        }
+        return;
+      }
+      if (static_cast<int32_t>(now - this->command_next_ms_) < 0)
+        return;
+      if (this->cmd_tries_++ < CMD_MAX_TRIES - 1) {
+        this->write_command_frame_(CMD_DISABLE_CONF, nullptr, 0);
+        this->command_next_ms_ = now + CMD_ACK_TIMEOUT_MS;
+        return;
+      }
+      this->command_phase_ = CommandPhase::IDLE;
+      this->config_session_until_ = now;
+      this->fail_op_("CONFIG_EXIT_FAILED", now);
+      return;
+    }
+    case CommandPhase::CLEANUP: {
+      if ((this->cmd_ack_seen_ && this->cmd_ack_cmd_ == CMD_DISABLE_CONF) ||
+          static_cast<int32_t>(now - this->command_next_ms_) >= 0) {
+        this->cmd_ack_seen_ = false;
+        this->command_phase_ = CommandPhase::IDLE;
+        this->config_session_until_ = now;
+      }
+      return;
     }
   }
 }
@@ -445,6 +687,9 @@ void LD2410CComponent::handle_ack_data_() {
 
   const uint8_t command = this->buffer_data_[6];
   const uint16_t status = (uint16_t(this->buffer_data_[9]) << 8) | this->buffer_data_[8];
+  this->cmd_ack_seen_ = true;
+  this->cmd_ack_cmd_ = command;
+  this->cmd_ack_ok_ = (status == 0);
   if (status != 0) {
     ESP_LOGW(TAG, "Command 0x%02X failed (status 0x%04X)", command, status);
     return;
@@ -485,6 +730,8 @@ void LD2410CComponent::handle_ack_data_() {
         this->still_sensitivity_[i] = data[4 + gate_count + i];
       }
       this->sensitivity_known_ = true;
+      this->params_read_ms_ = millis();
+      this->op_rev_++;
       const uint8_t duration_offset = 4 + 2 * gate_count;
       this->unmanned_duration_ = (uint16_t(data[duration_offset + 1]) << 8) | data[duration_offset];
 
@@ -688,8 +935,12 @@ void LD2410CComponent::handle_periodic_data_() {
     this->areas_.update_bands(detected, in_boundary, range_cm, speed, millis());
     sample.has_enhanced = true;
     sample.enhanced_presence = presence;
+    sample.has_engineering_mode = true;
+    sample.engineering_active = engineering_mode;
     if (engineering_mode) {
       sample.gate_n = TOTAL_GATES;
+      sample.has_gate_move = true;
+      sample.has_gate_still = true;
       for (uint8_t i = 0; i < TOTAL_GATES; i++) {
         sample.gate_move[i] = this->buffer_data_[19 + i];
         sample.gate_still[i] = this->buffer_data_[28 + i];
@@ -704,6 +955,7 @@ void LD2410CComponent::handle_periodic_data_() {
       }
     }
     mwcp_host::note_band_areas(sample, this->areas_);
+    this->link_expired_sent_ = false;
     this->emit_mwcp_(sample);
   }
   this->publish_areas_();
@@ -717,6 +969,165 @@ void LD2410CComponent::publish_areas_() {
     if (!area_occupied_[i]->has_state() || area_occupied_[i]->state != on)
       area_occupied_[i]->publish_state(on);
   }
+}
+
+bool LD2410CComponent::mwcp_radar_start_op(const mwcp_host::RadarOpRequest &req, uint32_t now_ms, char *err_code,
+                                           size_t err_code_cap, char *err_field, size_t err_field_cap, char *err_msg,
+                                           size_t err_msg_cap) {
+  auto fail_req = [&](const char *code, const char *field, const char *msg) {
+    if (err_code && err_code_cap > 0)
+      std::snprintf(err_code, err_code_cap, "%s", code);
+    if (err_field && err_field_cap > 0)
+      std::snprintf(err_field, err_field_cap, "%s", field ? field : "");
+    if (err_msg && err_msg_cap > 0)
+      std::snprintf(err_msg, err_msg_cap, "%s", msg);
+    return false;
+  };
+  if (this->op_kind_ != OpKind::kNone || this->command_phase_ != CommandPhase::IDLE || !this->command_queue_.empty())
+    return fail_req("BUSY", "action_id", "Radar command session is busy");
+
+  if (req.kind == mwcp_host::RadarOpKind::kParamsSet) {
+    const bool any_basic = req.has_max_moving_gate || req.has_max_still_gate || req.has_unmanned_duration_s;
+    if (!any_basic && req.gate_move_mask == 0 && req.gate_still_mask == 0)
+      return fail_req("INVALID_ARGUMENT", "params", "No writable LD2410C parameters provided");
+    if (req.has_max_moving_gate && (req.max_moving_gate < 2 || req.max_moving_gate > 8))
+      return fail_req("INVALID_ARGUMENT", "max_moving_gate", "max_moving_gate must be 2..8");
+    if (req.has_max_still_gate && (req.max_still_gate < 2 || req.max_still_gate > 8))
+      return fail_req("INVALID_ARGUMENT", "max_still_gate", "max_still_gate must be 2..8");
+    if (req.has_unmanned_duration_s && req.unmanned_duration_s > 65535u)
+      return fail_req("INVALID_ARGUMENT", "unmanned_duration_s", "unmanned_duration_s must be 0..65535");
+    if ((req.gate_move_mask & ~((1u << TOTAL_GATES) - 1u)) != 0)
+      return fail_req("INVALID_ARGUMENT", "move_threshold", "Gate index out of 0..8");
+    if ((req.gate_still_mask & ~((1u << TOTAL_GATES) - 1u)) != 0)
+      return fail_req("INVALID_ARGUMENT", "still_threshold", "Gate index out of 0..8");
+    for (uint8_t i = 0; i < TOTAL_GATES; i++) {
+      if ((req.gate_move_mask & (1u << i)) != 0 && req.gate_move_val[i] > 100u)
+        return fail_req("INVALID_ARGUMENT", "move_threshold", "Sensitivity must be 0..100");
+      if ((req.gate_still_mask & (1u << i)) != 0 && req.gate_still_val[i] > 100u)
+        return fail_req("INVALID_ARGUMENT", "still_threshold", "Sensitivity must be 0..100");
+    }
+  } else if (req.kind != mwcp_host::RadarOpKind::kParamsRead) {
+    return fail_req("UNSUPPORTED", "action_id", "Unsupported radar action");
+  }
+
+  this->op_req_ = req;
+  this->op_has_error_ = false;
+  this->op_error_code_[0] = '\0';
+  this->op_result_ = mwcp_host::RadarOpPoll::kRunning;
+  if (req.kind == mwcp_host::RadarOpKind::kParamsRead) {
+    this->op_kind_ = OpKind::kParamsRead;
+    this->op_stage_ = OpStage::kOpening;
+    this->enqueue_command_(CMD_QUERY_PARAMS, nullptr, 0);
+  } else {
+    this->op_kind_ = OpKind::kParamsSet;
+    if (!this->sensitivity_known_) {
+      this->op_stage_ = OpStage::kPrereading;
+      this->enqueue_command_(CMD_QUERY_PARAMS, nullptr, 0);
+    } else {
+      this->op_stage_ = OpStage::kOpening;
+      this->queue_params_set_writes_();
+    }
+  }
+  this->op_rev_++;
+  this->service_command_queue_(now_ms);
+  return true;
+}
+
+mwcp_host::RadarOpPoll LD2410CComponent::mwcp_radar_poll_op(uint32_t, char *stage, size_t stage_cap, char *err_code,
+                                                            size_t err_code_cap) {
+  if (stage && stage_cap > 0) {
+    const char *st = "running";
+    switch (this->op_stage_) {
+      case OpStage::kOpening:
+      case OpStage::kPrereading:
+        st = "opening";
+        break;
+      case OpStage::kWriting:
+        st = "writing";
+        break;
+      case OpStage::kVerifying:
+        st = "verifying";
+        break;
+      case OpStage::kClosing:
+        st = "closing";
+        break;
+      default:
+        break;
+    }
+    std::snprintf(stage, stage_cap, "%s", st);
+  }
+  if (this->op_result_ == mwcp_host::RadarOpPoll::kFailed && err_code && err_code_cap > 0)
+    std::snprintf(err_code, err_code_cap, "%s", this->op_error_code_[0] ? this->op_error_code_ : "INTERNAL_ERROR");
+  return this->op_result_;
+}
+
+void LD2410CComponent::mwcp_on_session_end(uint32_t now_ms) {
+  if (this->op_kind_ != OpKind::kNone) {
+    this->command_queue_.clear();
+    if (this->command_phase_ != CommandPhase::IDLE && this->command_phase_ != CommandPhase::CLEANUP) {
+      this->write_command_frame_(CMD_DISABLE_CONF, nullptr, 0);
+      this->active_cmd_ = CMD_DISABLE_CONF;
+      this->command_phase_ = CommandPhase::CLEANUP;
+      this->command_next_ms_ = now_ms + CMD_ACK_TIMEOUT_MS;
+    }
+    this->fail_op_("SESSION_ENDED", now_ms);
+  }
+}
+
+int LD2410CComponent::mwcp_radar_format_status(uint32_t, char *out, size_t cap) const {
+  const char *ps = "unloaded";
+  if (this->op_stage_ == OpStage::kVerifying)
+    ps = "verifying";
+  else if (this->op_stage_ == OpStage::kWriting || this->op_stage_ == OpStage::kOpening ||
+           this->op_stage_ == OpStage::kPrereading)
+    ps = (this->op_kind_ == OpKind::kParamsRead) ? "reading" : "writing";
+  else if (this->op_has_error_)
+    ps = "failed";
+  else if (this->sensitivity_known_)
+    ps = "ready";
+  char p_err[48] = "null";
+  if (this->op_error_code_[0] != '\0')
+    std::snprintf(p_err, sizeof(p_err), "\"%s\"", this->op_error_code_);
+  static char vals[380];
+  std::snprintf(vals, sizeof(vals), "null");
+  if (this->sensitivity_known_) {
+    static char m_arr[80];
+    static char s_arr[80];
+    m_arr[0] = s_arr[0] = '\0';
+    for (uint8_t i = 0; i < TOTAL_GATES; i++) {
+      char item[8];
+      std::snprintf(item, sizeof(item), "%s%u", i ? "," : "", static_cast<unsigned>(this->move_sensitivity_[i]));
+      std::strcat(m_arr, item);
+      std::snprintf(item, sizeof(item), "%s%u", i ? "," : "", static_cast<unsigned>(this->still_sensitivity_[i]));
+      std::strcat(s_arr, item);
+    }
+    std::snprintf(vals, sizeof(vals),
+                  "{\"max_moving_gate\":%u,\"max_still_gate\":%u,\"unmanned_duration_s\":%u,"
+                  "\"move_threshold\":[%s],\"still_threshold\":[%s]}",
+                  static_cast<unsigned>(this->max_moving_gate_), static_cast<unsigned>(this->max_still_gate_),
+                  static_cast<unsigned>(this->unmanned_duration_), m_arr, s_arr);
+  }
+  char read_ms_buf[20] = "null";
+  if (this->sensitivity_known_)
+    std::snprintf(read_ms_buf, sizeof(read_ms_buf), "%lu", static_cast<unsigned long>(this->params_read_ms_));
+  return std::snprintf(out, cap,
+                       "\"radar_engineering\":{\"supported\":false,\"active\":true,\"state\":\"always_on\",\"last_"
+                       "error\":null,\"updated_ms\":0},\"radar_params\":{\"supported\":true,\"model\":\"ld2410c\","
+                       "\"state\":\"%s\",\"read_ms\":%s,\"last_error\":%s,\"values\":%s}",
+                       ps, read_ms_buf, p_err, vals);
+}
+
+bool LD2410CComponent::mwcp_radar_sync_thresholds(mwcp_host::RadarView *view) const {
+  if (!view || !this->sensitivity_known_)
+    return false;
+  view->has_gate_threshold = true;
+  view->threshold_n = TOTAL_GATES;
+  view->threshold_ms = this->params_read_ms_;
+  for (uint8_t i = 0; i < TOTAL_GATES; i++) {
+    view->gate_move_th[i] = this->move_sensitivity_[i];
+    view->gate_still_th[i] = this->still_sensitivity_[i];
+  }
+  return true;
 }
 
 void LD2410CComponent::inject_mock_data(const std::string &data) {

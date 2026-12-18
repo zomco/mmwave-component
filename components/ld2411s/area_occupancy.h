@@ -100,6 +100,10 @@ class Occupancy {
   }
   bool occupied(uint8_t i) const { return i < kAreas && occupied_[i]; }
   bool defined(uint8_t i) const { return i < kAreas && areas_[i].ready(); }
+  uint8_t ready_mask() const {
+    return static_cast<uint8_t>((defined(0) ? 1 : 0) | (defined(1) ? 2 : 0) | (defined(2) ? 4 : 0));
+  }
+  uint8_t band_ready_mask() const { return split_ > 0.f ? 0x3 : 0x2; }
 
   void update(const Sample *samples, uint8_t n, uint32_t now_ms = 0) {
     bool next[kAreas]{};
@@ -154,8 +158,8 @@ class Occupancy {
     float spd[kAreas];
     for (uint8_t a = 0; a < kAreas; a++)
       spd[a] = 1e9f;
-    if (active && in_boundary) {
-      const uint8_t a = (split_ > 0.f && range_cm > split_) ? 1 : 0;
+    if (active && in_boundary && range_cm > 0.f) {
+      const uint8_t a = (range_cm > split_) ? 1 : 0;
       next[a] = true;
       spd[a] = fabsf(speed);
     }

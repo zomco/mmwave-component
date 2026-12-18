@@ -180,6 +180,7 @@ class LD2411SComponent : public Component, public uart::UARTDevice, public espho
   std::vector<uint8_t> rx_buffer_;
   DataState data_state_{DataState::IDLE};
   uint32_t last_rx_ms_{0};
+  bool link_expired_sent_{false};
   uint32_t last_publish_ms_{0};
   uint32_t mock_active_until_{0};
   CmdState cmd_state_{CmdState::IDLE};

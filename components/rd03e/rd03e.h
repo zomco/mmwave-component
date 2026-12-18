@@ -235,6 +235,7 @@ class RD03EComponent : public Component, public uart::UARTDevice, public esphome
   uint8_t cmd_buf_[MAX_CMD_DATA_LEN]{};
 
   uint32_t last_rx_ms_{0};
+  bool link_expired_sent_{false};
   uint32_t last_detection_ms_{0};
   uint32_t last_distance_ms_{0};
   uint32_t target_timeout_ms_{3000};

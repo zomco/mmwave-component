@@ -102,9 +102,13 @@ using namespace esphome;
 
 static mwcp_host::MwcpSample last_sample;
 static int sample_count = 0;
+static int expired_count = 0;
 static void on_sample(const mwcp_host::MwcpSample &sample, void *) {
   last_sample = sample;
-  sample_count++;
+  if (sample.link_expired)
+    expired_count++;
+  else
+    sample_count++;
 }
 
 class Radar : public ld2453::LD2453Component {
@@ -250,10 +254,12 @@ int main() {
     const uint8_t slot[] = {0x0E, 0x03, 0xB1, 0x86, 0x10, 0x00, 0x40, 0x01};
     r.feed(frame_with(slot));
     int seen = sample_count;
+    int exp_before = expired_count;
     now = 2001;
     r.stale();
     r.presence_tick();
     assert(sample_count == seen);
+    assert(expired_count == exp_before + 1);
     assert(std::isnan(r.x.state));
     assert(r.presence.state);
     now = 2501;

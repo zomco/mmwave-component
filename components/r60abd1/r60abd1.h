@@ -31,6 +31,8 @@ struct R60HostObservation {
   float room_x = 0;
   float room_y = 0;
   bool in_boundary = true;
+  bool has_area_ready = false;
+  uint8_t area_ready = 0;
   float rate = 0;
   uint32_t sample_ms = 0;
 };
@@ -340,6 +342,8 @@ inline void R60ABD1Component::forward_mwcp(const R60HostObservation &sample, voi
   out.r60_room_x = sample.room_x;
   out.r60_room_y = sample.room_y;
   out.r60_in_boundary = sample.in_boundary;
+  out.has_area_ready = sample.has_area_ready;
+  out.area_ready = sample.area_ready;
   out.r60_rate = sample.rate;
   self->mwcp_observer_(out, self->mwcp_user_);
 }

@@ -54,6 +54,17 @@ class ld2412Component : public Component, public uart::UARTDevice, public esphom
     return this->radar_fw_version_[0] != '\0' ? this->radar_fw_version_ : nullptr;
   }
   uint32_t mwcp_radar_firmware_revision() const override { return this->radar_fw_rev_; }
+  uint32_t mwcp_radar_op_caps() const override {
+    return mwcp_host::kRadarOpEngMode | mwcp_host::kRadarOpParamsRead | mwcp_host::kRadarOpParamsSet;
+  }
+  bool mwcp_radar_start_op(const mwcp_host::RadarOpRequest &req, uint32_t now_ms, char *err_code, size_t err_code_cap,
+                           char *err_field, size_t err_field_cap, char *err_msg, size_t err_msg_cap) override;
+  mwcp_host::RadarOpPoll mwcp_radar_poll_op(uint32_t now_ms, char *stage, size_t stage_cap, char *err_code,
+                                            size_t err_code_cap) override;
+  void mwcp_on_session_end(uint32_t now_ms) override;
+  uint32_t mwcp_radar_op_revision() const override { return this->op_rev_; }
+  int mwcp_radar_format_status(uint32_t now_ms, char *out, size_t cap) const override;
+  bool mwcp_radar_sync_thresholds(mwcp_host::RadarView *view) const override;
   bool mwcp_export_legacy(mwcp_host::LegacyInstall *out) override {
     if (!out)
       return false;
@@ -196,8 +207,86 @@ class ld2412Component : public Component, public uart::UARTDevice, public esphom
   uint8_t recovery_tries_{0};
   void start_cleanup_(uint32_t now);
   void service_recovery_(uint32_t now);
+  void service_op_(uint32_t now);
+  bool is_config_session_active_() const;
+  void start_op_cleanup_(uint32_t now, const char *err_code);
+  void send_next_op_step_(uint32_t now);
+  bool compare_params_readback_() const;
 
   void check_uart_stale_(uint32_t now);
+
+  enum class EngState : uint8_t {
+    kOff = 0,
+    kEnabling = 1,
+    kOn = 2,
+    kDisabling = 3,
+    kFailed = 4,
+    kReverted = 5,
+    kStale = 6,
+  };
+  enum class OpKind : uint8_t {
+    kNone = 0,
+    kEngMode = 1,
+    kParamsRead = 2,
+    kParamsSet = 3,
+    kSessionCloseEng = 4,
+  };
+  enum class OpStep : uint8_t {
+    kIdle = 0,
+    kWaitEnable,
+    kPrereadBasic,
+    kPrereadMove,
+    kPrereadStill,
+    kWriteBasic,
+    kWriteMove,
+    kWriteStill,
+    kSetEng,
+    kReadBasic,
+    kReadMove,
+    kReadStill,
+    kWaitEnd,
+    kWaitVerifyData,
+    kWaitCleanup,
+  };
+
+  struct RadarParams {
+    uint8_t min_gate = 1;
+    uint8_t max_gate = 13;
+    uint16_t unmanned_duration_s = 5;
+    uint8_t out_polarity = 0;
+    std::array<uint8_t, TOTAL_GATES> move_sens{};
+    std::array<uint8_t, TOTAL_GATES> still_sens{};
+  };
+
+  EngState eng_state_{EngState::kOff};
+  bool eng_target_enabled_{false};
+  char eng_last_error_[32]{};
+  uint32_t eng_updated_ms_{0};
+
+  bool params_loaded_{false};
+  bool params_reading_{false};
+  bool params_writing_{false};
+  bool params_verifying_{false};
+  bool params_has_error_{false};
+  char params_last_error_[32]{};
+  uint32_t params_read_ms_{0};
+  RadarParams params_{};
+
+  OpKind op_kind_{OpKind::kNone};
+  OpStep op_step_{OpStep::kIdle};
+  mwcp_host::RadarOpPoll op_result_{mwcp_host::RadarOpPoll::kIdle};
+  mwcp_host::RadarOpRequest op_req_{};
+  RadarParams expected_params_{};
+  RadarParams scratch_params_{};
+  uint32_t op_deadline_ms_{0};
+  uint8_t op_tries_{0};
+  bool op_ack_seen_{false};
+  uint8_t op_ack_cmd_{0};
+  bool op_ack_ok_{false};
+  bool op_has_data_{false};
+  bool op_last_data_eng_{false};
+  char op_error_code_[32]{};
+  uint32_t op_rev_{0};
 
   sensor::Sensor *target_state_sensor_ = nullptr;
 

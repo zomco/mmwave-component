@@ -122,6 +122,20 @@ const char *job_error_message(const char *code) {
     return "Unsupported operation";
   if (strcmp(code, "BUSY") == 0)
     return "Job resource is busy";
+  if (strcmp(code, "ACK_FAILED") == 0)
+    return "Radar rejected the command";
+  if (strcmp(code, "ACK_TIMEOUT") == 0)
+    return "Timed out waiting for radar ACK";
+  if (strcmp(code, "READBACK_MISMATCH") == 0)
+    return "Radar readback did not match written parameters";
+  if (strcmp(code, "CONFIG_EXIT_FAILED") == 0)
+    return "Failed to exit radar configuration mode";
+  if (strcmp(code, "LINK_STALE") == 0)
+    return "Radar UART stream went stale during operation";
+  if (strcmp(code, "SESSION_ENDED") == 0)
+    return "Console session ended before verification completed";
+  if (strcmp(code, "VERIFICATION_INCOMPLETE") == 0)
+    return "Radar parameter verification did not complete";
   if (strcmp(code, "INTERNAL_ERROR") == 0)
     return "Internal job error";
   return "Job failed";
@@ -544,7 +558,272 @@ const char *kActions[] = {
     "ms\":8000}",
     "{\"action_id\":\"radar.reset_module\",\"verification\":\"none\",\"confirm\":true,\"resource\":\"radar\","
     "\"deadline_ms\":2000}",
+    "{\"action_id\":\"radar.eng_mode\",\"verification\":\"readback\",\"confirm\":false,\"resource\":\"radar\","
+    "\"deadline_ms\":4000}",
+    "{\"action_id\":\"radar.params_read\",\"verification\":\"none\",\"confirm\":false,\"resource\":\"radar\","
+    "\"deadline_ms\":5000}",
+    "{\"action_id\":\"radar.params_set\",\"verification\":\"readback\",\"confirm\":false,\"resource\":\"radar\","
+    "\"deadline_ms\":6000}",
 };
+
+bool parse_u32_exact(const char *vs, size_t vn, uint32_t *out) {
+  if (!vs || vn == 0)
+    return false;
+  uint64_t val = 0;
+  for (size_t i = 0; i < vn; i++) {
+    const unsigned char c = static_cast<unsigned char>(vs[i]);
+    if (c < '0' || c > '9')
+      return false;
+    val = val * 10ull + static_cast<uint64_t>(c - '0');
+    if (val > 0xffffffffull)
+      return false;
+  }
+  *out = static_cast<uint32_t>(val);
+  return true;
+}
+
+bool parse_gate_array(const char *vs, size_t vn, uint16_t *mask, uint32_t vals[16]) {
+  const char *p = skip_ws(vs, vs + vn);
+  const char *end = vs + vn;
+  if (p >= end || *p != '[')
+    return false;
+  p = skip_ws(p + 1, end);
+  if (p < end && *p == ']')
+    return true;
+  uint8_t idx = 0;
+  while (p < end) {
+    if (idx >= 16)
+      return false;
+    const char *es = nullptr;
+    const char *ee = nullptr;
+    if (!capture_value(&p, end, &es, &ee))
+      return false;
+    const size_t en = static_cast<size_t>(ee - es);
+    if (!(en == 4 && memcmp(es, "null", 4) == 0)) {
+      uint32_t v = 0;
+      if (!parse_u32_exact(es, en, &v))
+        return false;
+      *mask = static_cast<uint16_t>(*mask | (1u << idx));
+      vals[idx] = v;
+    }
+    idx++;
+    p = skip_ws(p, end);
+    if (p < end && *p == ',') {
+      p = skip_ws(p + 1, end);
+      continue;
+    }
+    return p < end && *p == ']';
+  }
+  return false;
+}
+
+struct RadarParamsParse {
+  RadarOpRequest *req;
+  char *err_field;
+  size_t err_field_cap;
+  char *err_msg;
+  size_t err_msg_cap;
+  bool has_single_gate = false;
+  uint32_t single_gate = 0;
+  bool has_single_move = false;
+  uint32_t single_move = 0;
+  bool has_single_still = false;
+  uint32_t single_still = 0;
+  bool ok = true;
+};
+
+bool parse_radar_param_kv(const char *k, size_t kn, const char *v, size_t vn, void *user) {
+  auto *ctx = static_cast<RadarParamsParse *>(user);
+  auto set_err = [&](const char *field, const char *msg) {
+    ctx->ok = false;
+    if (ctx->err_field && ctx->err_field_cap > 0)
+      snprintf(ctx->err_field, ctx->err_field_cap, "%s", field);
+    if (ctx->err_msg && ctx->err_msg_cap > 0)
+      snprintf(ctx->err_msg, ctx->err_msg_cap, "%s", msg);
+  };
+  if (ctx->req->kind == RadarOpKind::kEngMode) {
+    if (kn == 7 && memcmp(k, "enabled", 7) == 0) {
+      if (vn == 4 && memcmp(v, "true", 4) == 0) {
+        ctx->req->eng_enabled = true;
+        return true;
+      }
+      if (vn == 5 && memcmp(v, "false", 5) == 0) {
+        ctx->req->eng_enabled = false;
+        return true;
+      }
+      set_err("enabled", "enabled must be boolean");
+      return false;
+    }
+    set_err("params", "Unexpected parameter for radar.eng_mode");
+    return false;
+  }
+  if (ctx->req->kind == RadarOpKind::kParamsRead) {
+    set_err("params", "radar.params_read takes no arguments");
+    return false;
+  }
+  if (kn == 8 && memcmp(k, "min_gate", 8) == 0) {
+    uint32_t val = 0;
+    if (!parse_u32_exact(v, vn, &val) || val > 65535u) {
+      set_err("min_gate", "Invalid integer");
+      return false;
+    }
+    ctx->req->has_min_gate = true;
+    ctx->req->min_gate = static_cast<uint16_t>(val);
+    return true;
+  }
+  if (kn == 8 && memcmp(k, "max_gate", 8) == 0) {
+    uint32_t val = 0;
+    if (!parse_u32_exact(v, vn, &val) || val > 65535u) {
+      set_err("max_gate", "Invalid integer");
+      return false;
+    }
+    ctx->req->has_max_gate = true;
+    ctx->req->max_gate = static_cast<uint16_t>(val);
+    return true;
+  }
+  if (kn == 15 && memcmp(k, "max_moving_gate", 15) == 0) {
+    uint32_t val = 0;
+    if (!parse_u32_exact(v, vn, &val) || val > 65535u) {
+      set_err("max_moving_gate", "Invalid integer");
+      return false;
+    }
+    ctx->req->has_max_moving_gate = true;
+    ctx->req->max_moving_gate = static_cast<uint16_t>(val);
+    return true;
+  }
+  if (kn == 14 && memcmp(k, "max_still_gate", 14) == 0) {
+    uint32_t val = 0;
+    if (!parse_u32_exact(v, vn, &val) || val > 65535u) {
+      set_err("max_still_gate", "Invalid integer");
+      return false;
+    }
+    ctx->req->has_max_still_gate = true;
+    ctx->req->max_still_gate = static_cast<uint16_t>(val);
+    return true;
+  }
+  if (kn == 19 && memcmp(k, "unmanned_duration_s", 19) == 0) {
+    uint32_t val = 0;
+    if (!parse_u32_exact(v, vn, &val)) {
+      set_err("unmanned_duration_s", "Invalid integer");
+      return false;
+    }
+    ctx->req->has_unmanned_duration_s = true;
+    ctx->req->unmanned_duration_s = val;
+    return true;
+  }
+  if (kn == 12 && memcmp(k, "out_polarity", 12) == 0) {
+    uint32_t val = 0;
+    if (!parse_u32_exact(v, vn, &val) || val > 255u) {
+      set_err("out_polarity", "Invalid integer");
+      return false;
+    }
+    ctx->req->has_out_polarity = true;
+    ctx->req->out_polarity = static_cast<uint8_t>(val);
+    return true;
+  }
+  if ((kn == 14 && memcmp(k, "move_threshold", 14) == 0) || (kn == 16 && memcmp(k, "move_sensitivity", 16) == 0)) {
+    if (!parse_gate_array(v, vn, &ctx->req->gate_move_mask, ctx->req->gate_move_val)) {
+      set_err("move_threshold", "Invalid gate threshold array");
+      return false;
+    }
+    return true;
+  }
+  if ((kn == 15 && memcmp(k, "still_threshold", 15) == 0) || (kn == 17 && memcmp(k, "still_sensitivity", 17) == 0)) {
+    if (!parse_gate_array(v, vn, &ctx->req->gate_still_mask, ctx->req->gate_still_val)) {
+      set_err("still_threshold", "Invalid gate threshold array");
+      return false;
+    }
+    return true;
+  }
+  if (kn == 4 && memcmp(k, "gate", 4) == 0) {
+    uint32_t val = 0;
+    if (!parse_u32_exact(v, vn, &val) || (val > 15u && val != 0xFFFFu)) {
+      set_err("gate", "Invalid gate index");
+      return false;
+    }
+    ctx->has_single_gate = true;
+    ctx->single_gate = val;
+    return true;
+  }
+  if (kn == 4 && memcmp(k, "move", 4) == 0) {
+    uint32_t val = 0;
+    if (!parse_u32_exact(v, vn, &val)) {
+      set_err("move", "Invalid gate threshold");
+      return false;
+    }
+    ctx->has_single_move = true;
+    ctx->single_move = val;
+    return true;
+  }
+  if (kn == 5 && memcmp(k, "still", 5) == 0) {
+    uint32_t val = 0;
+    if (!parse_u32_exact(v, vn, &val)) {
+      set_err("still", "Invalid gate threshold");
+      return false;
+    }
+    ctx->has_single_still = true;
+    ctx->single_still = val;
+    return true;
+  }
+  set_err("params", "Unsupported radar parameter key");
+  return false;
+}
+
+bool parse_radar_op_request(RadarOpKind kind, const char *json, size_t len, RadarOpRequest *req, char *err_field,
+                            size_t err_field_cap, char *err_msg, size_t err_msg_cap) {
+  *req = RadarOpRequest{};
+  req->kind = kind;
+  if (err_field_cap > 0)
+    err_field[0] = 0;
+  if (err_msg_cap > 0)
+    err_msg[0] = 0;
+  const char *ps = nullptr;
+  size_t pn = 0;
+  if (!find_key(json, len, "params", &ps, &pn)) {
+    if (kind == RadarOpKind::kParamsRead)
+      return true;
+    snprintf(err_field, err_field_cap, "params");
+    snprintf(err_msg, err_msg_cap, "Missing params object");
+    return false;
+  }
+  if (kind == RadarOpKind::kEngMode) {
+    const char *es = nullptr;
+    size_t en = 0;
+    if (!find_key(ps, pn, "enabled", &es, &en)) {
+      snprintf(err_field, err_field_cap, "enabled");
+      snprintf(err_msg, err_msg_cap, "enabled must be provided");
+      return false;
+    }
+  }
+  RadarParamsParse ctx{req, err_field, err_field_cap, err_msg, err_msg_cap};
+  if (!walk_object(ps, pn, parse_radar_param_kv, &ctx) || !ctx.ok) {
+    if (err_field[0] == 0)
+      snprintf(err_field, err_field_cap, "params");
+    if (err_msg[0] == 0)
+      snprintf(err_msg, err_msg_cap, "Invalid radar params");
+    return false;
+  }
+  if (ctx.has_single_gate || ctx.has_single_move || ctx.has_single_still) {
+    if (!ctx.has_single_gate || (!ctx.has_single_move && !ctx.has_single_still)) {
+      snprintf(err_field, err_field_cap, "gate");
+      snprintf(err_msg, err_msg_cap, "Single-gate write needs gate and move/still");
+      return false;
+    }
+    const int start_g = ctx.single_gate == 0xFFFFu ? 0 : static_cast<int>(ctx.single_gate);
+    const int end_g = ctx.single_gate == 0xFFFFu ? 15 : static_cast<int>(ctx.single_gate);
+    for (int g = start_g; g <= end_g; g++) {
+      if (ctx.has_single_move) {
+        req->gate_move_mask = static_cast<uint16_t>(req->gate_move_mask | (1u << g));
+        req->gate_move_val[g] = ctx.single_move;
+      }
+      if (ctx.has_single_still) {
+        req->gate_still_mask = static_cast<uint16_t>(req->gate_still_mask | (1u << g));
+        req->gate_still_val[g] = ctx.single_still;
+      }
+    }
+  }
+  return true;
+}
 
 }  // namespace
 
@@ -567,15 +846,39 @@ bool Service::config_key_ok(const char *key) const {
 int Service::catalog_count(uint16_t code) const {
   if (code == 0x0040) {
     const bool reset = id_.features == 0 || (id_.features & MWCP_CAP_RESET) != 0;
-    return reset ? 2 : 1;
+    const uint32_t op_caps = (have_radar_port_ && radar_port_.op_caps) ? radar_port_.op_caps(radar_port_.user) : 0;
+    int count = 1 + (reset ? 1 : 0);
+    if (op_caps & kRadarOpEngMode)
+      count++;
+    if (op_caps & kRadarOpParamsRead)
+      count++;
+    if (op_caps & kRadarOpParamsSet)
+      count++;
+    return count;
   }
   return (id_.features & MWCP_CAP_RANGE_CONFIG) ? 25 : 19;
 }
 
 const char *Service::catalog_item(uint16_t code, int index) const {
   const bool legacy = id_.features == 0 || id_.features == MWCP_CAP_R60;
-  if (code == 0x0040)
-    return kActions[index];
+  if (code == 0x0040) {
+    const bool reset = id_.features == 0 || (id_.features & MWCP_CAP_RESET) != 0;
+    const uint32_t op_caps = (have_radar_port_ && radar_port_.op_caps) ? radar_port_.op_caps(radar_port_.user) : 0;
+    int list[5]{0, 0, 0, 0, 0};
+    int n = 0;
+    list[n++] = 0;
+    if (reset)
+      list[n++] = 1;
+    if (op_caps & kRadarOpEngMode)
+      list[n++] = 2;
+    if (op_caps & kRadarOpParamsRead)
+      list[n++] = 3;
+    if (op_caps & kRadarOpParamsSet)
+      list[n++] = 4;
+    if (index < 0 || index >= n)
+      return "";
+    return kActions[list[index]];
+  }
   if (legacy)
     return kCaps[index];
   static char buf[700];
@@ -1340,6 +1643,23 @@ void Service::expire_session() {
   event_n_ = 0;
   memset(replay_, 0, sizeof(replay_));
   status_fw_dirty_ = false;
+  if (radar_job_[0] != 0) {
+    for (int i = 0; i < kJobCap; i++) {
+      if (jobs_[i].used && jobs_[i].active && strcmp(jobs_[i].id, radar_job_) == 0) {
+        jobs_[i].active = false;
+        jobs_[i].has_finished = true;
+        jobs_[i].finished_ms = clock_ms_;
+        strcpy(jobs_[i].state, "failed");
+        strcpy(jobs_[i].stage, "failed");
+        snprintf(jobs_[i].error_code, sizeof(jobs_[i].error_code), "SESSION_ENDED");
+        break;
+      }
+    }
+    radar_job_[0] = 0;
+    radar_deadline_ms_ = 0;
+  }
+  if (have_radar_port_ && radar_port_.on_session_end)
+    radar_port_.on_session_end(radar_port_.user, clock_ms_);
 }
 
 void Service::set_radar_firmware_version(const char *ver) {
@@ -1389,20 +1709,37 @@ int Service::format_status_body(uint32_t now_ms, char *out, size_t cap) const {
     if (json_escape(radar_firmware_version_, esc, sizeof(esc)))
       snprintf(fwbuf, sizeof(fwbuf), "\"%s\"", esc);
   }
-  return snprintf(out, cap,
-                  "{\"uptime_ms\":%lu,\"radar_link\":\"%s\",\"last_radar_frame_ms\":%s,"
-                  "\"radar_firmware_version\":%s,"
-                  "\"config_revision\":\"%s\","
-                  "\"config_storage\":\"%s\",\"active_jobs\":[],\"counters\":{\"rx_frames\":%lu,\"rx_crc_errors\":0,"
-                  "\"rx_oversize\":0,"
-                  "\"invalid_requests\":%lu,\"radar_frames\":%lu,\"radar_errors\":%lu,\"telemetry_coalesced\":%lu,"
-                  "\"logs_dropped\":%lu,\"tx_overflow\":%lu}}",
-                  static_cast<unsigned long>(now_ms), link, lastbuf, fwbuf, revision_, storage_,
-                  static_cast<unsigned long>(rx_frames_), static_cast<unsigned long>(invalid_requests_),
-                  static_cast<unsigned long>(radar_ ? radar_->frames : 0),
-                  static_cast<unsigned long>(radar_ ? radar_->errors : 0),
-                  static_cast<unsigned long>(telemetry_coalesced_), static_cast<unsigned long>(logs_dropped_),
-                  static_cast<unsigned long>(tx_overflow_));
+  static char radar_extra[960];
+  radar_extra[0] = 0;
+  if (have_radar_port_ && radar_port_.format_status) {
+    const int rx = radar_port_.format_status(radar_port_.user, now_ms, radar_extra, sizeof(radar_extra));
+    if (rx < 0 || static_cast<size_t>(rx) >= sizeof(radar_extra))
+      radar_extra[0] = 0;
+  }
+  static char jobs_buf[160];
+  jobs_buf[0] = 0;
+  for (int i = 0; i < kJobCap; i++) {
+    if (!jobs_[i].used || !jobs_[i].active)
+      continue;
+    char item[24];
+    snprintf(item, sizeof(item), "%s\"%s\"", jobs_buf[0] ? "," : "", jobs_[i].id);
+    if (strlen(jobs_buf) + strlen(item) < sizeof(jobs_buf))
+      strcat(jobs_buf, item);
+  }
+  return snprintf(
+      out, cap,
+      "{\"uptime_ms\":%lu,\"radar_link\":\"%s\",\"last_radar_frame_ms\":%s,"
+      "\"radar_firmware_version\":%s,%s%s"
+      "\"config_revision\":\"%s\","
+      "\"config_storage\":\"%s\",\"active_jobs\":[%s],\"counters\":{\"rx_frames\":%lu,\"rx_crc_errors\":0,"
+      "\"rx_oversize\":0,"
+      "\"invalid_requests\":%lu,\"radar_frames\":%lu,\"radar_errors\":%lu,\"telemetry_coalesced\":%lu,"
+      "\"logs_dropped\":%lu,\"tx_overflow\":%lu}}",
+      static_cast<unsigned long>(now_ms), link, lastbuf, fwbuf, radar_extra, radar_extra[0] ? "," : "", revision_,
+      storage_, jobs_buf, static_cast<unsigned long>(rx_frames_), static_cast<unsigned long>(invalid_requests_),
+      static_cast<unsigned long>(radar_ ? radar_->frames : 0), static_cast<unsigned long>(radar_ ? radar_->errors : 0),
+      static_cast<unsigned long>(telemetry_coalesced_), static_cast<unsigned long>(logs_dropped_),
+      static_cast<unsigned long>(tx_overflow_));
 }
 
 bool Service::session_ok(uint32_t session, uint32_t now_ms) {
@@ -2060,7 +2397,12 @@ void Service::write_job(const Job &job, char *out, size_t cap) const {
     const char *code = job.error_code[0] ? job.error_code : "INTERNAL_ERROR";
     snprintf(error, sizeof(error), "{\"code\":\"%s\",\"message\":\"%s\"}", code, job_error_message(code));
   } else if (job.has_finished) {
-    strcpy(result, "{\"verified\":false,\"verification\":\"none\"}");
+    const bool readback =
+        strcmp(job.action_id, "radar.eng_mode") == 0 || strcmp(job.action_id, "radar.params_set") == 0;
+    if (readback)
+      strcpy(result, "{\"verified\":true,\"verification\":\"readback\"}");
+    else
+      strcpy(result, "{\"verified\":false,\"verification\":\"none\"}");
   }
   if (job.has_finished) {
     snprintf(
@@ -2228,6 +2570,63 @@ void Service::poll(uint32_t now_ms) {
       }
     }
   }
+  if (have_radar_port_) {
+    if (radar_ != nullptr && radar_port_.sync_thresholds)
+      radar_port_.sync_thresholds(radar_port_.user, radar_);
+    if (radar_port_.revision) {
+      const uint32_t op_rev = radar_port_.revision(radar_port_.user);
+      if (op_rev != last_radar_op_rev_) {
+        last_radar_op_rev_ = op_rev;
+        if (session_live_ && sub_status_)
+          status_fw_dirty_ = true;
+      }
+    }
+    if (radar_job_[0] != 0) {
+      Job *rj = nullptr;
+      for (int i = 0; i < kJobCap; i++)
+        if (jobs_[i].used && jobs_[i].active && strcmp(jobs_[i].id, radar_job_) == 0) {
+          rj = &jobs_[i];
+          break;
+        }
+      if (rj == nullptr) {
+        radar_job_[0] = 0;
+        radar_deadline_ms_ = 0;
+      } else {
+        char stage[16]{};
+        char err_code[32]{};
+        RadarOpPoll st = radar_port_.poll_op ? radar_port_.poll_op(radar_port_.user, now_ms, stage, sizeof(stage),
+                                                                   err_code, sizeof(err_code))
+                                             : RadarOpPoll::kFailed;
+        if (st == RadarOpPoll::kRunning && radar_deadline_ms_ != 0 &&
+            static_cast<int32_t>(now_ms - radar_deadline_ms_) >= 0) {
+          st = RadarOpPoll::kFailed;
+          snprintf(err_code, sizeof(err_code), "RADAR_TIMEOUT");
+        }
+        if (st == RadarOpPoll::kRunning) {
+          if (stage[0] != 0 && strcmp(rj->stage, stage) != 0) {
+            snprintf(rj->stage, sizeof(rj->stage), "%s", stage);
+            static char ev[512];
+            write_job(*rj, ev, sizeof(ev));
+            emit_event(0x8004, ev);
+          }
+        } else if (st == RadarOpPoll::kSucceeded) {
+          if (radar_ != nullptr && radar_port_.sync_thresholds)
+            radar_port_.sync_thresholds(radar_port_.user, radar_);
+          finish_job(rj, now_ms, true, nullptr);
+          radar_job_[0] = 0;
+          radar_deadline_ms_ = 0;
+          if (session_live_ && sub_status_)
+            status_fw_dirty_ = true;
+        } else if (st == RadarOpPoll::kFailed || st == RadarOpPoll::kIdle) {
+          finish_job(rj, now_ms, false, err_code[0] ? err_code : "VERIFICATION_INCOMPLETE");
+          radar_job_[0] = 0;
+          radar_deadline_ms_ = 0;
+          if (session_live_ && sub_status_)
+            status_fw_dirty_ = true;
+        }
+      }
+    }
+  }
   if (logs_enabled_ && debug_until_ms_ && now_ms >= debug_until_ms_)
     debug_until_ms_ = 0;
   if (status_fw_dirty_ && sub_status_ && session_live_) {
@@ -2236,7 +2635,7 @@ void Service::poll(uint32_t now_ms) {
     if (status_gap == 0)
       status_gap = 1;
     if (!stream_sent_[1] || now_ms - stream_last_ms_[1] >= status_gap) {
-      char status_body[640];
+      static char status_body[1600];
       const int wr = format_status_body(now_ms, status_body, sizeof(status_body));
       if (wr > 0 && static_cast<size_t>(wr) < sizeof(status_body) && emit_event(0x8002, status_body))
         status_fw_dirty_ = false;
@@ -2250,9 +2649,8 @@ void Service::poll(uint32_t now_ms) {
   if (sub_telemetry_ && session_live_ && radar_ && (!stream_sent_[0] || now_ms - stream_last_ms_[0] >= telem_gap)) {
     // Static scratch: poll() runs from the main loop task whose default stack
     // cannot hold the serialization locals on top of the loop depth. The wire
-    // limit is mwcp::kMaxPayload (4096); three targets, every metric and a full
-    // gate frame stay under 2600, so nothing is silently dropped.
-    static char body[2600];
+    // limit is mwcp::kMaxPayload (4096); all frames fit kMaxEventJson (3072).
+    static char body[3072];
     const TelemetryShape shape = telemetry_shape(*radar_, now_ms);
     const bool known_presence = shape.known_presence;
     const bool present = shape.present;
@@ -2291,7 +2689,8 @@ void Service::poll(uint32_t now_ms) {
     add_metric("heart_rate", radar_->has_heart, bit_off(MWCP_CAP_HEART), radar_->heart, radar_->heart_ms, false);
     add_metric("diagnostics.local_z", legacy_caps ? radar_->has_xy : radar_->has_z, bit_off(MWCP_CAP_Z),
                radar_->local_z, radar_->position_ms, true);
-    add_metric("speed.cm_s", radar_->has_speed, bit_off(MWCP_CAP_SPEED), radar_->speed_cm_s, radar_->position_ms, false);
+    add_metric("speed.cm_s", radar_->has_speed, bit_off(MWCP_CAP_SPEED), radar_->speed_cm_s, radar_->position_ms,
+               false);
     add_metric("motion.state", radar_->has_motion, bit_off(MWCP_CAP_MOTION), radar_->motion_state, radar_->motion_ms,
                true);
     add_metric("body.movement", radar_->has_body, bit_off(MWCP_CAP_BODY), radar_->body, radar_->body_ms, true);
@@ -2299,38 +2698,65 @@ void Service::poll(uint32_t now_ms) {
     const bool area_read = legacy_caps || (id_.features & (MWCP_CAP_AREAS | MWCP_CAP_RANGE_CONFIG)) != 0;
     add_metric("areas.occupancy", radar_->has_areas, !area_read, radar_->area_bits, radar_->area_ms, true);
     add_metric("areas.configured", radar_->has_area_ready, !area_read, radar_->area_ready, radar_->area_ms, true);
-    add_metric("presence.enhanced", radar_->has_enhanced, !area_read, radar_->enhanced_presence ? 1 : 0, radar_->presence_ms,
-               true);
+    add_metric("presence.enhanced", radar_->has_enhanced, !area_read, radar_->enhanced_presence ? 1 : 0,
+               radar_->presence_ms, true);
     if (!legacy_caps && radar_->has_moving_energy)
       add_metric("motion.moving_energy", true, false, radar_->moving_energy, radar_->energy_ms, true);
     if (!legacy_caps && radar_->has_still_energy)
       add_metric("motion.still_energy", true, false, radar_->still_energy, radar_->energy_ms, true);
-    static char gates[520];
+    static char gates[1024];
     gates[0] = 0;
-    if ((radar_->gate_n > 0 && radar_->gate_n <= 16) || (radar_->has_gate_threshold && radar_->threshold_n > 0 && radar_->threshold_n <= 16)) {
-      char move[96];
-      char still[96];
-      char move_th[96];
-      char still_th[96];
+    const bool have_eng_energies =
+        radar_->gate_n > 0 && radar_->gate_n <= 16 && (radar_->has_gate_move || radar_->has_gate_still);
+    const bool have_thresholds = radar_->has_gate_threshold && radar_->threshold_n > 0 && radar_->threshold_n <= 16;
+    if (have_eng_energies || have_thresholds || radar_->has_engineering_mode) {
+      static char move[160];
+      static char still[160];
+      static char move_th[240];
+      static char still_th[240];
       move[0] = still[0] = move_th[0] = still_th[0] = 0;
-      auto append = [](char *dest, size_t cap, unsigned value) {
-        char one[8];
-        snprintf(one, sizeof(one), "%s%u", dest[0] ? "," : "", value);
+      auto append = [](char *dest, size_t cap, uint32_t value) {
+        char one[16];
+        snprintf(one, sizeof(one), "%s%lu", dest[0] ? "," : "", static_cast<unsigned long>(value));
         if (strlen(dest) + strlen(one) < cap)
           strcat(dest, one);
       };
-      for (uint8_t i = 0; i < radar_->gate_n && i < 16; i++) {
-        append(move, sizeof(move), radar_->gate_move[i]);
-        append(still, sizeof(still), radar_->gate_still[i]);
+      if (have_eng_energies) {
+        for (uint8_t i = 0; i < radar_->gate_n && i < 16; i++) {
+          if (radar_->has_gate_move)
+            append(move, sizeof(move), radar_->gate_move[i]);
+          if (radar_->has_gate_still)
+            append(still, sizeof(still), radar_->gate_still[i]);
+        }
       }
-      if (radar_->has_gate_threshold) {
+      if (have_thresholds) {
         for (uint8_t i = 0; i < radar_->threshold_n && i < 16; i++) {
           append(move_th, sizeof(move_th), radar_->gate_move_th[i]);
           append(still_th, sizeof(still_th), radar_->gate_still_th[i]);
         }
       }
-      snprintf(gates, sizeof(gates), ",\"gates\":{\"move\":[%s],\"still\":[%s],\"move_threshold\":[%s],\"still_threshold\":[%s]}",
-               move, still, move_th, still_th);
+      char sample_ms_buf[20] = "null";
+      if (have_eng_energies)
+        snprintf(sample_ms_buf, sizeof(sample_ms_buf), "%lu", static_cast<unsigned long>(radar_->gate_ms));
+      char th_ms_buf[20] = "null";
+      if (have_thresholds)
+        snprintf(th_ms_buf, sizeof(th_ms_buf), "%lu", static_cast<unsigned long>(radar_->threshold_ms));
+      const char *eng_str = !radar_->has_engineering_mode ? "null" : (radar_->engineering_active ? "true" : "false");
+      char move_field[180] = "";
+      char still_field[180] = "";
+      char move_th_field[264] = "";
+      char still_th_field[264] = "";
+      if (radar_->has_gate_move && have_eng_energies)
+        snprintf(move_field, sizeof(move_field), ",\"move\":[%s]", move);
+      if (radar_->has_gate_still && have_eng_energies)
+        snprintf(still_field, sizeof(still_field), ",\"still\":[%s]", still);
+      if (have_thresholds) {
+        snprintf(move_th_field, sizeof(move_th_field), ",\"move_threshold\":[%s]", move_th);
+        snprintf(still_th_field, sizeof(still_th_field), ",\"still_threshold\":[%s]", still_th);
+      }
+      snprintf(gates, sizeof(gates),
+               ",\"gates\":{\"sample_ms\":%s,\"threshold_ms\":%s,\"engineering_mode\":%s%s%s%s%s}", sample_ms_buf,
+               th_ms_buf, eng_str, move_field, still_field, move_th_field, still_th_field);
     }
     int body_wr = -1;
     if (radar_->target_n > 0) {
@@ -2410,7 +2836,8 @@ void Service::poll(uint32_t now_ms) {
           "\"valid\",\"sample_ms\":%lu},"
           "\"targets_quality\":\"%s\",\"targets_ms\":%lu,\"targets\":[{\"id\":\"t0\",\"local_cm\":[%d,%d],\"room_cm\":["
           "%.1f,%.1f],"
-          "\"position_quality\":\"%s\",\"position_ms\":%lu,\"boundary\":\"%s\",\"speed_cm_s\":null}],\"metrics\":{%s}%s}",
+          "\"position_quality\":\"%s\",\"position_ms\":%lu,\"boundary\":\"%s\",\"speed_cm_s\":null}],\"metrics\":{%s}%"
+          "s}",
           static_cast<unsigned long>(radar_->source_seq), static_cast<unsigned long>(now_ms),
           static_cast<unsigned long>(radar_->presence_ms), pos_q, static_cast<unsigned long>(radar_->position_ms),
           radar_->local_x, radar_->local_y, static_cast<double>(radar_->room_x), static_cast<double>(radar_->room_y),
@@ -2576,7 +3003,7 @@ bool Service::handle(uint32_t now_ms, uint32_t session, uint32_t request, uint16
       }
     }
   } else if (code == 0x0012) {
-    char body[640];
+    static char body[1600];
     const int body_wr = format_status_body(now_ms, body, sizeof(body));
     if (body_wr > 0 && static_cast<size_t>(body_wr) < sizeof(body))
       wrote = snprintf(out, cap, "{\"ok\":true,\"result\":%s}", body);
@@ -2731,9 +3158,11 @@ bool Service::handle(uint32_t now_ms, uint32_t session, uint32_t request, uint16
     } else if (code == 0x0041) {
       if (!find_key(json, len, "action_id", &vs, &vn) || !unquote(vs, vn, action, sizeof(action))) {
         wrote = fail(out, cap, "INVALID_ARGUMENT", "action_id", "action_id", nullptr);
-      } else if (strcmp(action, "device.restart") != 0 && strcmp(action, "radar.reset_module") != 0) {
+      } else if (strcmp(action, "device.restart") != 0 && strcmp(action, "radar.reset_module") != 0 &&
+                 strcmp(action, "radar.eng_mode") != 0 && strcmp(action, "radar.params_read") != 0 &&
+                 strcmp(action, "radar.params_set") != 0) {
         wrote = fail(out, cap, "UNSUPPORTED", "Unsupported action", nullptr, "{\"field\":\"action_id\"}");
-      } else {
+      } else if (strcmp(action, "device.restart") == 0 || strcmp(action, "radar.reset_module") == 0) {
         need_confirm = true;
         resource = strcmp(action, "device.restart") == 0 ? "restart" : "radar";
         if (find_key(json, len, "confirm", &vs, &vn))
@@ -2752,6 +3181,64 @@ bool Service::handle(uint32_t now_ms, uint32_t session, uint32_t request, uint16
             for (int i = 0; i < kJobCap; i++)
               if (jobs_[i].used && jobs_[i].active && strcmp(jobs_[i].action_id, action) == 0)
                 finish_job(&jobs_[i], now_ms, rc == 0, rc == 0 ? nullptr : "RADAR_UNAVAILABLE");
+          }
+        }
+      } else {
+        RadarOpKind kind = RadarOpKind::kNone;
+        uint32_t need_cap = 0;
+        uint32_t deadline = 5000;
+        if (strcmp(action, "radar.eng_mode") == 0) {
+          kind = RadarOpKind::kEngMode;
+          need_cap = kRadarOpEngMode;
+          deadline = 4000;
+        } else if (strcmp(action, "radar.params_read") == 0) {
+          kind = RadarOpKind::kParamsRead;
+          need_cap = kRadarOpParamsRead;
+          deadline = 5000;
+        } else {
+          kind = RadarOpKind::kParamsSet;
+          need_cap = kRadarOpParamsSet;
+          deadline = 6000;
+        }
+        const uint32_t op_caps = (have_radar_port_ && radar_port_.op_caps) ? radar_port_.op_caps(radar_port_.user) : 0;
+        if ((op_caps & need_cap) == 0 || !radar_port_.start_op) {
+          wrote = fail(out, cap, "UNSUPPORTED", "Radar action not supported by model", "action_id", nullptr);
+        } else {
+          RadarOpRequest req{};
+          char err_field[32]{};
+          char err_msg[96]{};
+          if (!parse_radar_op_request(kind, json, len, &req, err_field, sizeof(err_field), err_msg, sizeof(err_msg))) {
+            wrote = fail(out, cap, "INVALID_ARGUMENT", err_msg, err_field[0] ? err_field : "params", nullptr);
+          } else {
+            bool created = false;
+            if (!admit_job(now_ms, op, dig, action, "radar", false, nullptr, out, cap, &created))
+              wrote = 1;
+            else {
+              wrote = static_cast<int>(strlen(out));
+              if (created) {
+                char err_code[32] = "UNSUPPORTED";
+                err_field[0] = 0;
+                err_msg[0] = 0;
+                if (!radar_port_.start_op(radar_port_.user, req, now_ms, err_code, sizeof(err_code), err_field,
+                                          sizeof(err_field), err_msg, sizeof(err_msg))) {
+                  for (int i = 0; i < kJobCap; i++)
+                    if (jobs_[i].used && jobs_[i].active && strcmp(jobs_[i].action_id, action) == 0) {
+                      jobs_[i].used = false;
+                      break;
+                    }
+                  wrote =
+                      fail(out, cap, err_code[0] ? err_code : "INVALID_ARGUMENT",
+                           err_msg[0] ? err_msg : "Radar action rejected", err_field[0] ? err_field : nullptr, nullptr);
+                } else {
+                  for (int i = 0; i < kJobCap; i++)
+                    if (jobs_[i].used && jobs_[i].active && strcmp(jobs_[i].action_id, action) == 0) {
+                      snprintf(radar_job_, sizeof(radar_job_), "%s", jobs_[i].id);
+                      break;
+                    }
+                  radar_deadline_ms_ = now_ms + deadline;
+                }
+              }
+            }
           }
         }
       }

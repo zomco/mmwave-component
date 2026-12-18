@@ -2174,13 +2174,33 @@
           "type": "object",
           "additionalProperties": false,
           "properties": {
+            "sample_ms": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "minimum": 0
+            },
+            "threshold_ms": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "minimum": 0
+            },
+            "engineering_mode": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
             "move": {
               "type": "array",
               "maxItems": 16,
               "items": {
                 "type": "integer",
                 "minimum": 0,
-                "maximum": 255
+                "maximum": 65535
               }
             },
             "still": {
@@ -2189,7 +2209,7 @@
               "items": {
                 "type": "integer",
                 "minimum": 0,
-                "maximum": 255
+                "maximum": 65535
               }
             },
             "move_threshold": {
@@ -2198,7 +2218,7 @@
               "items": {
                 "type": "integer",
                 "minimum": 0,
-                "maximum": 255
+                "maximum": 1000000000
               }
             },
             "still_threshold": {
@@ -2207,7 +2227,7 @@
               "items": {
                 "type": "integer",
                 "minimum": 0,
-                "maximum": 255
+                "maximum": 1000000000
               }
             }
           }

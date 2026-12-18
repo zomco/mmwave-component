@@ -15,9 +15,16 @@ static const char *const TAG = "ld2412";
 static const uint32_t UART_STALE_TIMEOUT_MS = 1000;
 
 // Commands
+static constexpr uint8_t CMD_WRITE_BASIC = 0x02;
+static constexpr uint8_t CMD_WRITE_MOVE_SENS = 0x03;
+static constexpr uint8_t CMD_WRITE_STILL_SENS = 0x04;
+static constexpr uint8_t CMD_READ_BASIC = 0x12;
+static constexpr uint8_t CMD_READ_MOVE_SENS = 0x13;
+static constexpr uint8_t CMD_READ_STILL_SENS = 0x14;
 static constexpr uint8_t CMD_ENABLE_CONF = 0xFF;
 static constexpr uint8_t CMD_DISABLE_CONF = 0xFE;
 static constexpr uint8_t CMD_ENABLE_ENG = 0x62;
+static constexpr uint8_t CMD_DISABLE_ENG = 0x63;
 static constexpr uint8_t CMD_QUERY_FIRMWARE = 0xA0;  // Protocol 2.2.15
 
 // Boot session timing. The module answers commands only once it is reporting,
@@ -72,6 +79,10 @@ void ld2412Component::setup() {
   // Wait for first data frame before sending enable-config, then query
   // firmware version (2.2.15) and exit config mode so telemetry resumes.
   this->boot_phase_ = BootPhase::kIdle;
+  this->eng_state_ = this->engineering_mode_ ? EngState::kOn : EngState::kOff;
+  this->eng_target_enabled_ = this->engineering_mode_;
+  this->op_step_ = OpStep::kIdle;
+  this->op_result_ = mwcp_host::RadarOpPoll::kIdle;
 }
 
 void ld2412Component::dump_config() {
@@ -108,6 +119,7 @@ void ld2412Component::dump_config() {
 void ld2412Component::loop() {
   const uint32_t now = millis();
   this->service_boot_(now);
+  this->service_op_(now);
 
   if (this->mock_active_until_ > 0 && now < this->mock_active_until_) {
     while (this->available())
@@ -134,11 +146,22 @@ void ld2412Component::loop() {
   this->service_recovery_(now);
 }
 
+bool ld2412Component::is_config_session_active_() const {
+  const bool boot_cfg = this->boot_phase_ == BootPhase::kWaitFirmware ||
+                        this->boot_phase_ == BootPhase::kWaitEngineering || this->boot_phase_ == BootPhase::kWaitEnd ||
+                        this->boot_phase_ == BootPhase::kWaitCleanup;
+  const bool op_cfg = this->op_step_ != OpStep::kIdle && this->op_step_ != OpStep::kWaitEnable &&
+                      this->op_step_ != OpStep::kWaitVerifyData;
+  return boot_cfg || op_cfg;
+}
+
 void ld2412Component::service_recovery_(uint32_t now) {
   // A session owns the module while it runs, unless we are still passively waiting
   // for a default build's first frame (where recovery may unstick a radar left in config mode).
   if (this->boot_phase_ != BootPhase::kDone && this->boot_phase_ != BootPhase::kFailed &&
       !(this->boot_phase_ == BootPhase::kWaitReady && !this->engineering_mode_))
+    return;
+  if (this->op_step_ != OpStep::kIdle)
     return;
   // A module that never reported since boot is silent since our own boot; a
   // module that reported once is silent since its last byte.
@@ -165,19 +188,33 @@ void ld2412Component::service_recovery_(uint32_t now) {
 
 void ld2412Component::check_uart_stale_(uint32_t now) {
   (void) now;
-  // The expiry is about measurements, not bytes: last_rx_ms_ is stamped while
-  // bytes are read, which can be a few milliseconds after the loop-start
-  // timestamp. An unsigned difference against that timestamp underflows in that
-  // case and reported a false expiry, so the comparison uses the current clock
-  // and a signed difference. Only a frame that passed the structural check
-  // refreshes last_valid_ms_, so malformed traffic cannot keep an old
-  // measurement alive.
+  // Config mode mutes periodic telemetry until end-config ACK arrives.
+  if (this->is_config_session_active_())
+    return;
   if (this->last_valid_ms_ == 0)
     return;
   const int32_t elapsed = static_cast<int32_t>(millis() - this->last_valid_ms_);
   if (elapsed <= static_cast<int32_t>(UART_STALE_TIMEOUT_MS)) {
     this->link_expired_sent_ = false;
     return;
+  }
+
+  if (this->op_step_ == OpStep::kWaitVerifyData) {
+    this->op_step_ = OpStep::kIdle;
+    this->op_result_ = mwcp_host::RadarOpPoll::kFailed;
+    std::snprintf(this->op_error_code_, sizeof(this->op_error_code_), "LINK_STALE");
+    if (this->op_kind_ == OpKind::kEngMode) {
+      this->eng_state_ = EngState::kStale;
+      std::snprintf(this->eng_last_error_, sizeof(this->eng_last_error_), "LINK_STALE");
+      this->eng_updated_ms_ = millis();
+    }
+    this->op_rev_++;
+  } else if (this->eng_state_ == EngState::kOn || this->eng_state_ == EngState::kEnabling ||
+             this->eng_state_ == EngState::kDisabling) {
+    this->eng_state_ = EngState::kStale;
+    std::snprintf(this->eng_last_error_, sizeof(this->eng_last_error_), "LINK_STALE");
+    this->eng_updated_ms_ = millis();
+    this->op_rev_++;
   }
 
   if (this->link_expired_sent_)
@@ -289,6 +326,7 @@ void ld2412Component::send_command_(uint8_t command_str, const uint8_t *command_
     this->write_array(command_value, command_value_len);
   this->write_array(CMD_FRAME_FOOTER, sizeof(CMD_FRAME_FOOTER));
   this->boot_ack_seen_ = false;
+  this->op_ack_seen_ = false;
 }
 
 void ld2412Component::start_cleanup_(uint32_t now) {
@@ -390,6 +428,9 @@ void ld2412Component::service_boot_(uint32_t now) {
     this->boot_deadline_ms_ = now + BOOT_ACK_TIMEOUT_MS;
     this->boot_tries_ = 0;
   } else if (this->boot_phase_ == BootPhase::kWaitEngineering) {
+    this->eng_state_ = EngState::kOn;
+    this->eng_updated_ms_ = now;
+    this->op_rev_++;
     this->send_command_(CMD_DISABLE_CONF, nullptr, 0);
     this->boot_phase_ = BootPhase::kWaitEnd;
     this->boot_deadline_ms_ = now + BOOT_ACK_TIMEOUT_MS;
@@ -409,7 +450,37 @@ bool ld2412Component::handle_ack_data_(size_t frame_len) {
   this->boot_ack_seen_ = true;
   this->boot_ack_cmd_ = this->buffer_data_[6];
   this->boot_ack_ok_ = this->buffer_data_[8] == 0x00 && this->buffer_data_[9] == 0x00;
-  if (this->boot_ack_cmd_ == CMD_QUERY_FIRMWARE && this->boot_ack_ok_) {
+  this->op_ack_seen_ = true;
+  this->op_ack_cmd_ = this->buffer_data_[6];
+  this->op_ack_ok_ = this->boot_ack_ok_;
+  if (this->op_ack_cmd_ == CMD_READ_BASIC && this->op_ack_ok_) {
+    if (frame_len < 19 || inner < 9) {
+      this->op_ack_ok_ = false;
+      this->boot_ack_ok_ = false;
+      return false;
+    }
+    this->scratch_params_.min_gate = this->buffer_data_[10];
+    this->scratch_params_.max_gate = this->buffer_data_[11];
+    this->scratch_params_.unmanned_duration_s =
+        static_cast<uint16_t>(this->buffer_data_[12]) | (static_cast<uint16_t>(this->buffer_data_[13]) << 8);
+    this->scratch_params_.out_polarity = this->buffer_data_[14];
+  } else if (this->op_ack_cmd_ == CMD_READ_MOVE_SENS && this->op_ack_ok_) {
+    if (frame_len < 28 || inner < 18) {
+      this->op_ack_ok_ = false;
+      this->boot_ack_ok_ = false;
+      return false;
+    }
+    for (uint8_t i = 0; i < TOTAL_GATES; i++)
+      this->scratch_params_.move_sens[i] = this->buffer_data_[10 + i];
+  } else if (this->op_ack_cmd_ == CMD_READ_STILL_SENS && this->op_ack_ok_) {
+    if (frame_len < 28 || inner < 18) {
+      this->op_ack_ok_ = false;
+      this->boot_ack_ok_ = false;
+      return false;
+    }
+    for (uint8_t i = 0; i < TOTAL_GATES; i++)
+      this->scratch_params_.still_sens[i] = this->buffer_data_[10 + i];
+  } else if (this->boot_ack_cmd_ == CMD_QUERY_FIRMWARE && this->boot_ack_ok_) {
     // 2.2.15: 2B status + 2B firmware type (0x2412) + 2B major + 4B minor (12B inner).
     if (frame_len < 22 || inner < 12) {
       this->boot_ack_ok_ = false;
@@ -463,6 +534,21 @@ void ld2412Component::handle_periodic_data_(size_t frame_len) {
   this->last_valid_ms_ = millis();
 
   const bool engineering_mode = data_type == DATA_TYPE_ENGINEERING;
+  this->op_has_data_ = true;
+  this->op_last_data_eng_ = engineering_mode;
+  if (this->op_step_ == OpStep::kIdle && this->boot_phase_ == BootPhase::kDone) {
+    if (this->eng_state_ == EngState::kOn && !engineering_mode) {
+      this->eng_state_ = EngState::kReverted;
+      std::snprintf(this->eng_last_error_, sizeof(this->eng_last_error_), "REVERTED");
+      this->eng_updated_ms_ = millis();
+      this->op_rev_++;
+    } else if (this->eng_state_ == EngState::kStale || (this->eng_state_ == EngState::kOff && engineering_mode)) {
+      this->eng_state_ = engineering_mode ? EngState::kOn : EngState::kOff;
+      this->eng_last_error_[0] = '\0';
+      this->eng_updated_ms_ = millis();
+      this->op_rev_++;
+    }
+  }
   const uint8_t target_state = this->buffer_data_[8];
 
   if (this->target_state_sensor_ != nullptr &&
@@ -601,13 +687,25 @@ void ld2412Component::handle_periodic_data_(size_t frame_len) {
     this->areas_.update_bands(located, in_boundary, range_cm, speed, millis());
     sample.has_enhanced = true;
     sample.enhanced_presence = (this->boundary_gates_presence_ && have_position) ? (presence && in_boundary) : presence;
+    sample.has_engineering_mode = true;
+    sample.engineering_active = engineering_mode;
     if (engineering_mode) {
       // Table 15: 14 moving gates at offset 17, 14 still gates at offset 31.
       const uint8_t gates = TOTAL_GATES > 16 ? 16 : TOTAL_GATES;
       sample.gate_n = gates;
+      sample.has_gate_move = true;
+      sample.has_gate_still = true;
       for (uint8_t i = 0; i < gates; i++) {
         sample.gate_move[i] = this->buffer_data_[17 + i];
         sample.gate_still[i] = this->buffer_data_[31 + i];
+      }
+    }
+    if (this->params_loaded_) {
+      sample.has_gate_threshold = true;
+      sample.threshold_n = TOTAL_GATES;
+      for (uint8_t i = 0; i < TOTAL_GATES; i++) {
+        sample.gate_move_th[i] = this->params_.move_sens[i];
+        sample.gate_still_th[i] = this->params_.still_sens[i];
       }
     }
     mwcp_host::note_band_areas(sample, this->areas_);
@@ -624,6 +722,613 @@ void ld2412Component::publish_areas_() {
     if (!area_occupied_[i]->has_state() || area_occupied_[i]->state != on)
       area_occupied_[i]->publish_state(on);
   }
+}
+
+bool ld2412Component::compare_params_readback_() const {
+  if (this->op_req_.has_min_gate && this->scratch_params_.min_gate != this->expected_params_.min_gate)
+    return false;
+  if (this->op_req_.has_max_gate && this->scratch_params_.max_gate != this->expected_params_.max_gate)
+    return false;
+  if (this->op_req_.has_unmanned_duration_s &&
+      this->scratch_params_.unmanned_duration_s != this->expected_params_.unmanned_duration_s)
+    return false;
+  if (this->op_req_.has_out_polarity && this->scratch_params_.out_polarity != this->expected_params_.out_polarity)
+    return false;
+  for (uint8_t i = 0; i < TOTAL_GATES; i++) {
+    if ((this->op_req_.gate_move_mask & (1u << i)) != 0 &&
+        this->scratch_params_.move_sens[i] != this->expected_params_.move_sens[i])
+      return false;
+    if ((this->op_req_.gate_still_mask & (1u << i)) != 0 &&
+        this->scratch_params_.still_sens[i] != this->expected_params_.still_sens[i])
+      return false;
+  }
+  return true;
+}
+
+void ld2412Component::start_op_cleanup_(uint32_t now, const char *err_code) {
+  std::snprintf(this->op_error_code_, sizeof(this->op_error_code_), "%s", err_code);
+  this->send_command_(CMD_DISABLE_CONF, nullptr, 0);
+  this->op_step_ = OpStep::kWaitCleanup;
+  this->op_deadline_ms_ = now + BOOT_ACK_TIMEOUT_MS;
+  this->op_tries_ = 0;
+}
+
+void ld2412Component::send_next_op_step_(uint32_t now) {
+  auto begin_step = [&](OpStep st) {
+    this->op_step_ = st;
+    this->op_deadline_ms_ = now + BOOT_ACK_TIMEOUT_MS;
+    this->op_tries_ = 0;
+  };
+  if (this->op_kind_ == OpKind::kEngMode) {
+    this->send_command_(this->eng_target_enabled_ ? CMD_ENABLE_ENG : CMD_DISABLE_ENG, nullptr, 0);
+    begin_step(OpStep::kSetEng);
+    return;
+  }
+  if (this->op_kind_ == OpKind::kSessionCloseEng) {
+    this->send_command_(CMD_DISABLE_ENG, nullptr, 0);
+    begin_step(OpStep::kSetEng);
+    return;
+  }
+  if (this->op_kind_ == OpKind::kParamsRead) {
+    this->send_command_(CMD_READ_BASIC, nullptr, 0);
+    begin_step(OpStep::kReadBasic);
+    return;
+  }
+  // kParamsSet: if baseline isn't loaded yet and a basic write needs merged unchanged fields, read baseline first.
+  const bool need_basic = this->op_req_.has_min_gate || this->op_req_.has_max_gate ||
+                          this->op_req_.has_unmanned_duration_s || this->op_req_.has_out_polarity;
+  if (!this->params_loaded_ &&
+      (need_basic || this->op_req_.gate_move_mask != 0 || this->op_req_.gate_still_mask != 0)) {
+    this->send_command_(CMD_READ_BASIC, nullptr, 0);
+    begin_step(OpStep::kPrereadBasic);
+    return;
+  }
+  this->expected_params_ = this->params_;
+  if (this->op_req_.has_min_gate)
+    this->expected_params_.min_gate = static_cast<uint8_t>(this->op_req_.min_gate);
+  if (this->op_req_.has_max_gate)
+    this->expected_params_.max_gate = static_cast<uint8_t>(this->op_req_.max_gate);
+  if (this->op_req_.has_unmanned_duration_s)
+    this->expected_params_.unmanned_duration_s = static_cast<uint16_t>(this->op_req_.unmanned_duration_s);
+  if (this->op_req_.has_out_polarity)
+    this->expected_params_.out_polarity = this->op_req_.out_polarity;
+  for (uint8_t i = 0; i < TOTAL_GATES; i++) {
+    if (this->op_req_.gate_move_mask & (1u << i))
+      this->expected_params_.move_sens[i] = static_cast<uint8_t>(this->op_req_.gate_move_val[i]);
+    if (this->op_req_.gate_still_mask & (1u << i))
+      this->expected_params_.still_sens[i] = static_cast<uint8_t>(this->op_req_.gate_still_val[i]);
+  }
+  if (this->expected_params_.min_gate > this->expected_params_.max_gate) {
+    this->start_op_cleanup_(now, "INVALID_ARGUMENT");
+    return;
+  }
+  this->params_writing_ = true;
+  this->op_rev_++;
+  if (need_basic) {
+    const uint8_t payload[5] = {
+        this->expected_params_.min_gate,
+        this->expected_params_.max_gate,
+        static_cast<uint8_t>(this->expected_params_.unmanned_duration_s & 0xFF),
+        static_cast<uint8_t>((this->expected_params_.unmanned_duration_s >> 8) & 0xFF),
+        this->expected_params_.out_polarity,
+    };
+    this->send_command_(CMD_WRITE_BASIC, payload, sizeof(payload));
+    begin_step(OpStep::kWriteBasic);
+  } else if (this->op_req_.gate_move_mask != 0) {
+    this->send_command_(CMD_WRITE_MOVE_SENS, this->expected_params_.move_sens.data(), TOTAL_GATES);
+    begin_step(OpStep::kWriteMove);
+  } else {
+    this->send_command_(CMD_WRITE_STILL_SENS, this->expected_params_.still_sens.data(), TOTAL_GATES);
+    begin_step(OpStep::kWriteStill);
+  }
+}
+
+void ld2412Component::service_op_(uint32_t now) {
+  if (this->op_step_ == OpStep::kIdle)
+    return;
+
+  if (this->op_step_ == OpStep::kWaitVerifyData) {
+    if (this->op_has_data_) {
+      const bool ok = (this->op_last_data_eng_ == this->eng_target_enabled_);
+      this->op_step_ = OpStep::kIdle;
+      if (ok) {
+        this->eng_state_ = this->eng_target_enabled_ ? EngState::kOn : EngState::kOff;
+        this->eng_last_error_[0] = '\0';
+        this->eng_updated_ms_ = now;
+        this->op_result_ = mwcp_host::RadarOpPoll::kSucceeded;
+      } else {
+        this->eng_state_ = EngState::kReverted;
+        std::snprintf(this->eng_last_error_, sizeof(this->eng_last_error_), "REVERTED");
+        this->eng_updated_ms_ = now;
+        std::snprintf(this->op_error_code_, sizeof(this->op_error_code_), "VERIFY_FAILED");
+        this->op_result_ = mwcp_host::RadarOpPoll::kFailed;
+      }
+      this->op_kind_ = OpKind::kNone;
+      this->op_rev_++;
+      return;
+    }
+    if (static_cast<int32_t>(now - this->op_deadline_ms_) >= 0) {
+      this->op_step_ = OpStep::kIdle;
+      this->eng_state_ = EngState::kStale;
+      std::snprintf(this->eng_last_error_, sizeof(this->eng_last_error_), "LINK_STALE");
+      this->eng_updated_ms_ = now;
+      std::snprintf(this->op_error_code_, sizeof(this->op_error_code_), "LINK_STALE");
+      this->op_result_ = mwcp_host::RadarOpPoll::kFailed;
+      this->op_kind_ = OpKind::kNone;
+      this->op_rev_++;
+    }
+    return;
+  }
+
+  if (this->op_step_ == OpStep::kWaitCleanup) {
+    if (this->op_ack_seen_ || static_cast<int32_t>(now - this->op_deadline_ms_) >= 0) {
+      this->op_step_ = OpStep::kIdle;
+      if (this->op_kind_ == OpKind::kEngMode) {
+        this->eng_state_ = EngState::kFailed;
+        std::snprintf(this->eng_last_error_, sizeof(this->eng_last_error_), "%s", this->op_error_code_);
+        this->eng_updated_ms_ = now;
+      } else if (this->op_kind_ == OpKind::kSessionCloseEng) {
+        this->eng_state_ = EngState::kFailed;
+        this->eng_updated_ms_ = now;
+      } else {
+        this->params_reading_ = this->params_writing_ = this->params_verifying_ = false;
+        this->params_has_error_ = true;
+        std::snprintf(this->params_last_error_, sizeof(this->params_last_error_), "%s", this->op_error_code_);
+      }
+      this->op_result_ = mwcp_host::RadarOpPoll::kFailed;
+      this->op_kind_ = OpKind::kNone;
+      this->op_rev_++;
+    }
+    return;
+  }
+
+  const uint8_t enable_val[2] = {0x01, 0x00};
+  auto resend = [&]() {
+    switch (this->op_step_) {
+      case OpStep::kWaitEnable:
+        this->send_command_(CMD_ENABLE_CONF, enable_val, sizeof(enable_val));
+        break;
+      case OpStep::kPrereadBasic:
+      case OpStep::kReadBasic:
+        this->send_command_(CMD_READ_BASIC, nullptr, 0);
+        break;
+      case OpStep::kPrereadMove:
+      case OpStep::kReadMove:
+        this->send_command_(CMD_READ_MOVE_SENS, nullptr, 0);
+        break;
+      case OpStep::kPrereadStill:
+      case OpStep::kReadStill:
+        this->send_command_(CMD_READ_STILL_SENS, nullptr, 0);
+        break;
+      case OpStep::kWriteBasic: {
+        const uint8_t payload[5] = {
+            this->expected_params_.min_gate,
+            this->expected_params_.max_gate,
+            static_cast<uint8_t>(this->expected_params_.unmanned_duration_s & 0xFF),
+            static_cast<uint8_t>((this->expected_params_.unmanned_duration_s >> 8) & 0xFF),
+            this->expected_params_.out_polarity,
+        };
+        this->send_command_(CMD_WRITE_BASIC, payload, sizeof(payload));
+        break;
+      }
+      case OpStep::kWriteMove:
+        this->send_command_(CMD_WRITE_MOVE_SENS, this->expected_params_.move_sens.data(), TOTAL_GATES);
+        break;
+      case OpStep::kWriteStill:
+        this->send_command_(CMD_WRITE_STILL_SENS, this->expected_params_.still_sens.data(), TOTAL_GATES);
+        break;
+      case OpStep::kSetEng:
+        this->send_command_(this->eng_target_enabled_ ? CMD_ENABLE_ENG : CMD_DISABLE_ENG, nullptr, 0);
+        break;
+      case OpStep::kWaitEnd:
+        this->send_command_(CMD_DISABLE_CONF, nullptr, 0);
+        break;
+      default:
+        break;
+    }
+  };
+
+  if (!this->op_ack_seen_) {
+    if (static_cast<int32_t>(now - this->op_deadline_ms_) < 0)
+      return;
+    if (this->op_tries_++ < BOOT_MAX_TRIES - 1) {
+      resend();
+      this->op_deadline_ms_ = now + BOOT_ACK_TIMEOUT_MS;
+      return;
+    }
+    if (this->op_step_ == OpStep::kWaitEnd) {
+      this->op_step_ = OpStep::kIdle;
+      std::snprintf(this->op_error_code_, sizeof(this->op_error_code_), "CONFIG_EXIT_FAILED");
+      if (this->op_kind_ == OpKind::kEngMode || this->op_kind_ == OpKind::kSessionCloseEng) {
+        this->eng_state_ = EngState::kFailed;
+        std::snprintf(this->eng_last_error_, sizeof(this->eng_last_error_), "CONFIG_EXIT_FAILED");
+        this->eng_updated_ms_ = now;
+      } else {
+        this->params_reading_ = this->params_writing_ = this->params_verifying_ = false;
+        this->params_has_error_ = true;
+        std::snprintf(this->params_last_error_, sizeof(this->params_last_error_), "CONFIG_EXIT_FAILED");
+      }
+      this->op_result_ = mwcp_host::RadarOpPoll::kFailed;
+      this->op_kind_ = OpKind::kNone;
+      this->op_rev_++;
+      return;
+    }
+    this->start_op_cleanup_(now, "ACK_TIMEOUT");
+    return;
+  }
+
+  uint8_t expect = CMD_DISABLE_CONF;
+  switch (this->op_step_) {
+    case OpStep::kWaitEnable:
+      expect = CMD_ENABLE_CONF;
+      break;
+    case OpStep::kPrereadBasic:
+    case OpStep::kReadBasic:
+      expect = CMD_READ_BASIC;
+      break;
+    case OpStep::kPrereadMove:
+    case OpStep::kReadMove:
+      expect = CMD_READ_MOVE_SENS;
+      break;
+    case OpStep::kPrereadStill:
+    case OpStep::kReadStill:
+      expect = CMD_READ_STILL_SENS;
+      break;
+    case OpStep::kWriteBasic:
+      expect = CMD_WRITE_BASIC;
+      break;
+    case OpStep::kWriteMove:
+      expect = CMD_WRITE_MOVE_SENS;
+      break;
+    case OpStep::kWriteStill:
+      expect = CMD_WRITE_STILL_SENS;
+      break;
+    case OpStep::kSetEng:
+      expect = (this->op_kind_ == OpKind::kEngMode && this->eng_target_enabled_) ? CMD_ENABLE_ENG : CMD_DISABLE_ENG;
+      break;
+    case OpStep::kWaitEnd:
+      expect = CMD_DISABLE_CONF;
+      break;
+    default:
+      break;
+  }
+  if (this->op_ack_cmd_ != expect) {
+    // Discard unrelated/late ACK without resetting valid in-flight wait unless it's for our active command.
+    this->op_ack_seen_ = false;
+    return;
+  }
+  if (!this->op_ack_ok_) {
+    if (this->op_step_ == OpStep::kWaitEnd) {
+      this->op_step_ = OpStep::kIdle;
+      std::snprintf(this->op_error_code_, sizeof(this->op_error_code_), "CONFIG_EXIT_FAILED");
+      if (this->op_kind_ == OpKind::kEngMode || this->op_kind_ == OpKind::kSessionCloseEng) {
+        this->eng_state_ = EngState::kFailed;
+        std::snprintf(this->eng_last_error_, sizeof(this->eng_last_error_), "CONFIG_EXIT_FAILED");
+        this->eng_updated_ms_ = now;
+      } else {
+        this->params_reading_ = this->params_writing_ = this->params_verifying_ = false;
+        this->params_has_error_ = true;
+        std::snprintf(this->params_last_error_, sizeof(this->params_last_error_), "CONFIG_EXIT_FAILED");
+      }
+      this->op_result_ = mwcp_host::RadarOpPoll::kFailed;
+      this->op_kind_ = OpKind::kNone;
+      this->op_rev_++;
+      return;
+    }
+    this->start_op_cleanup_(now, "ACK_FAILED");
+    return;
+  }
+
+  auto advance = [&](OpStep st, uint8_t cmd, const uint8_t *val, uint8_t len) {
+    this->send_command_(cmd, val, len);
+    this->op_step_ = st;
+    this->op_deadline_ms_ = now + BOOT_ACK_TIMEOUT_MS;
+    this->op_tries_ = 0;
+  };
+
+  switch (this->op_step_) {
+    case OpStep::kWaitEnable:
+      this->send_next_op_step_(now);
+      break;
+    case OpStep::kPrereadBasic:
+      advance(OpStep::kPrereadMove, CMD_READ_MOVE_SENS, nullptr, 0);
+      break;
+    case OpStep::kPrereadMove:
+      advance(OpStep::kPrereadStill, CMD_READ_STILL_SENS, nullptr, 0);
+      break;
+    case OpStep::kPrereadStill:
+      this->params_ = this->scratch_params_;
+      this->params_loaded_ = true;
+      this->params_read_ms_ = now;
+      this->send_next_op_step_(now);
+      break;
+    case OpStep::kWriteBasic:
+      if (this->op_req_.gate_move_mask != 0)
+        advance(OpStep::kWriteMove, CMD_WRITE_MOVE_SENS, this->expected_params_.move_sens.data(), TOTAL_GATES);
+      else if (this->op_req_.gate_still_mask != 0)
+        advance(OpStep::kWriteStill, CMD_WRITE_STILL_SENS, this->expected_params_.still_sens.data(), TOTAL_GATES);
+      else {
+        this->params_writing_ = false;
+        this->params_verifying_ = true;
+        this->op_rev_++;
+        advance(OpStep::kReadBasic, CMD_READ_BASIC, nullptr, 0);
+      }
+      break;
+    case OpStep::kWriteMove:
+      if (this->op_req_.gate_still_mask != 0)
+        advance(OpStep::kWriteStill, CMD_WRITE_STILL_SENS, this->expected_params_.still_sens.data(), TOTAL_GATES);
+      else {
+        this->params_writing_ = false;
+        this->params_verifying_ = true;
+        this->op_rev_++;
+        advance(OpStep::kReadBasic, CMD_READ_BASIC, nullptr, 0);
+      }
+      break;
+    case OpStep::kWriteStill:
+      this->params_writing_ = false;
+      this->params_verifying_ = true;
+      this->op_rev_++;
+      advance(OpStep::kReadBasic, CMD_READ_BASIC, nullptr, 0);
+      break;
+    case OpStep::kSetEng:
+      this->op_has_data_ = false;
+      advance(OpStep::kWaitEnd, CMD_DISABLE_CONF, nullptr, 0);
+      break;
+    case OpStep::kReadBasic:
+      advance(OpStep::kReadMove, CMD_READ_MOVE_SENS, nullptr, 0);
+      break;
+    case OpStep::kReadMove:
+      advance(OpStep::kReadStill, CMD_READ_STILL_SENS, nullptr, 0);
+      break;
+    case OpStep::kReadStill:
+      this->params_ = this->scratch_params_;
+      this->params_loaded_ = true;
+      this->params_read_ms_ = now;
+      if (this->op_kind_ == OpKind::kParamsSet && !this->compare_params_readback_()) {
+        this->start_op_cleanup_(now, "READBACK_MISMATCH");
+        return;
+      }
+      advance(OpStep::kWaitEnd, CMD_DISABLE_CONF, nullptr, 0);
+      break;
+    case OpStep::kWaitEnd:
+      this->last_valid_ms_ = now;  // Refresh stale timer upon cleanly exiting config mode.
+      this->link_expired_sent_ = false;
+      if (this->op_kind_ == OpKind::kEngMode) {
+        this->op_step_ = OpStep::kWaitVerifyData;
+        this->op_deadline_ms_ = now + 1200;
+        this->op_tries_ = 0;
+        return;
+      }
+      this->op_step_ = OpStep::kIdle;
+      if (this->op_kind_ == OpKind::kSessionCloseEng) {
+        this->eng_state_ = EngState::kOff;
+        this->eng_updated_ms_ = now;
+      } else {
+        this->params_reading_ = this->params_writing_ = this->params_verifying_ = false;
+        this->params_has_error_ = false;
+        this->params_last_error_[0] = '\0';
+      }
+      this->op_result_ = mwcp_host::RadarOpPoll::kSucceeded;
+      this->op_kind_ = OpKind::kNone;
+      this->op_rev_++;
+      break;
+    default:
+      break;
+  }
+}
+
+bool ld2412Component::mwcp_radar_start_op(const mwcp_host::RadarOpRequest &req, uint32_t now_ms, char *err_code,
+                                          size_t err_code_cap, char *err_field, size_t err_field_cap, char *err_msg,
+                                          size_t err_msg_cap) {
+  auto fail_req = [&](const char *code, const char *field, const char *msg) {
+    if (err_code && err_code_cap > 0)
+      std::snprintf(err_code, err_code_cap, "%s", code);
+    if (err_field && err_field_cap > 0)
+      std::snprintf(err_field, err_field_cap, "%s", field ? field : "");
+    if (err_msg && err_msg_cap > 0)
+      std::snprintf(err_msg, err_msg_cap, "%s", msg);
+    return false;
+  };
+  if (this->op_step_ != OpStep::kIdle || this->is_config_session_active_())
+    return fail_req("BUSY", "action_id", "Radar command session is busy");
+
+  if (req.kind == mwcp_host::RadarOpKind::kParamsSet) {
+    const bool any_basic = req.has_min_gate || req.has_max_gate || req.has_unmanned_duration_s || req.has_out_polarity;
+    if (!any_basic && req.gate_move_mask == 0 && req.gate_still_mask == 0)
+      return fail_req("INVALID_ARGUMENT", "params", "No writable LD2412 parameters provided");
+    if (req.has_min_gate && (req.min_gate < 1 || req.min_gate > 13))
+      return fail_req("INVALID_ARGUMENT", "min_gate", "min_gate must be 1..13");
+    if (req.has_max_gate && (req.max_gate < 1 || req.max_gate > 13))
+      return fail_req("INVALID_ARGUMENT", "max_gate", "max_gate must be 1..13");
+    if (req.has_min_gate && req.has_max_gate && req.min_gate > req.max_gate)
+      return fail_req("INVALID_ARGUMENT", "min_gate", "min_gate cannot exceed max_gate");
+    if ((req.has_min_gate || req.has_max_gate) && this->params_loaded_) {
+      const uint16_t eff_min = req.has_min_gate ? req.min_gate : this->params_.min_gate;
+      const uint16_t eff_max = req.has_max_gate ? req.max_gate : this->params_.max_gate;
+      if (eff_min > eff_max)
+        return fail_req("INVALID_ARGUMENT", "min_gate", "min_gate cannot exceed max_gate");
+    }
+    if (req.has_unmanned_duration_s && (req.unmanned_duration_s < 5 || req.unmanned_duration_s > 65535u))
+      return fail_req("INVALID_ARGUMENT", "unmanned_duration_s", "unmanned_duration_s must be 5..65535");
+    if (req.has_out_polarity && req.out_polarity > 1)
+      return fail_req("INVALID_ARGUMENT", "out_polarity", "out_polarity must be 0 or 1");
+    if ((req.gate_move_mask & ~((1u << TOTAL_GATES) - 1u)) != 0)
+      return fail_req("INVALID_ARGUMENT", "move_threshold", "Gate index out of 0..13");
+    if ((req.gate_still_mask & ~((1u << TOTAL_GATES) - 1u)) != 0)
+      return fail_req("INVALID_ARGUMENT", "still_threshold", "Gate index out of 0..13");
+    for (uint8_t i = 0; i < TOTAL_GATES; i++) {
+      if ((req.gate_move_mask & (1u << i)) != 0 && req.gate_move_val[i] > 100u)
+        return fail_req("INVALID_ARGUMENT", "move_threshold", "Sensitivity must be 0..100");
+      if ((req.gate_still_mask & (1u << i)) != 0 && req.gate_still_val[i] > 100u)
+        return fail_req("INVALID_ARGUMENT", "still_threshold", "Sensitivity must be 0..100");
+    }
+  }
+
+  this->op_req_ = req;
+  this->op_error_code_[0] = '\0';
+  this->op_result_ = mwcp_host::RadarOpPoll::kRunning;
+  this->scratch_params_ = this->params_;
+  if (req.kind == mwcp_host::RadarOpKind::kEngMode) {
+    this->op_kind_ = OpKind::kEngMode;
+    this->eng_target_enabled_ = req.eng_enabled;
+    this->eng_state_ = req.eng_enabled ? EngState::kEnabling : EngState::kDisabling;
+    this->eng_last_error_[0] = '\0';
+    this->eng_updated_ms_ = now_ms;
+  } else if (req.kind == mwcp_host::RadarOpKind::kParamsRead) {
+    this->op_kind_ = OpKind::kParamsRead;
+    this->params_reading_ = true;
+    this->params_has_error_ = false;
+    this->params_last_error_[0] = '\0';
+  } else {
+    this->op_kind_ = OpKind::kParamsSet;
+    this->params_has_error_ = false;
+    this->params_last_error_[0] = '\0';
+  }
+
+  const uint8_t enable_val[2] = {0x01, 0x00};
+  this->send_command_(CMD_ENABLE_CONF, enable_val, sizeof(enable_val));
+  this->op_step_ = OpStep::kWaitEnable;
+  this->op_deadline_ms_ = now_ms + BOOT_ACK_TIMEOUT_MS;
+  this->op_tries_ = 0;
+  this->op_rev_++;
+  return true;
+}
+
+mwcp_host::RadarOpPoll ld2412Component::mwcp_radar_poll_op(uint32_t now_ms, char *stage, size_t stage_cap,
+                                                           char *err_code, size_t err_code_cap) {
+  (void) now_ms;
+  if (stage && stage_cap > 0) {
+    const char *st = "running";
+    if (this->op_step_ == OpStep::kWaitEnable)
+      st = "opening";
+    else if (this->op_step_ == OpStep::kWriteBasic || this->op_step_ == OpStep::kWriteMove ||
+             this->op_step_ == OpStep::kWriteStill || this->op_step_ == OpStep::kSetEng)
+      st = "writing";
+    else if (this->op_step_ == OpStep::kReadBasic || this->op_step_ == OpStep::kReadMove ||
+             this->op_step_ == OpStep::kReadStill || this->op_step_ == OpStep::kWaitVerifyData)
+      st = "verifying";
+    else if (this->op_step_ == OpStep::kWaitEnd || this->op_step_ == OpStep::kWaitCleanup)
+      st = "closing";
+    std::snprintf(stage, stage_cap, "%s", st);
+  }
+  if (this->op_result_ == mwcp_host::RadarOpPoll::kFailed && err_code && err_code_cap > 0)
+    std::snprintf(err_code, err_code_cap, "%s", this->op_error_code_[0] ? this->op_error_code_ : "INTERNAL_ERROR");
+  return this->op_result_;
+}
+
+void ld2412Component::mwcp_on_session_end(uint32_t now_ms) {
+  if (this->op_step_ != OpStep::kIdle) {
+    this->params_reading_ = this->params_writing_ = this->params_verifying_ = false;
+    this->op_result_ = mwcp_host::RadarOpPoll::kFailed;
+    if (this->op_step_ != OpStep::kWaitVerifyData && this->op_step_ != OpStep::kWaitCleanup) {
+      this->start_op_cleanup_(now_ms, "SESSION_ENDED");
+    } else {
+      this->op_step_ = OpStep::kIdle;
+      this->op_kind_ = OpKind::kNone;
+    }
+    return;
+  }
+  if (!this->engineering_mode_ && (this->eng_state_ == EngState::kOn || this->eng_state_ == EngState::kEnabling)) {
+    this->op_kind_ = OpKind::kSessionCloseEng;
+    this->eng_target_enabled_ = false;
+    this->eng_state_ = EngState::kDisabling;
+    std::snprintf(this->eng_last_error_, sizeof(this->eng_last_error_), "SESSION_ENDED");
+    this->eng_updated_ms_ = now_ms;
+    const uint8_t enable_val[2] = {0x01, 0x00};
+    this->send_command_(CMD_ENABLE_CONF, enable_val, sizeof(enable_val));
+    this->op_step_ = OpStep::kWaitEnable;
+    this->op_deadline_ms_ = now_ms + BOOT_ACK_TIMEOUT_MS;
+    this->op_tries_ = 0;
+    this->op_rev_++;
+  }
+}
+
+int ld2412Component::mwcp_radar_format_status(uint32_t, char *out, size_t cap) const {
+  const char *es = "off";
+  switch (this->eng_state_) {
+    case EngState::kOff:
+      es = "off";
+      break;
+    case EngState::kEnabling:
+      es = "enabling";
+      break;
+    case EngState::kOn:
+      es = "on";
+      break;
+    case EngState::kDisabling:
+      es = "disabling";
+      break;
+    case EngState::kFailed:
+      es = "failed";
+      break;
+    case EngState::kReverted:
+      es = "reverted";
+      break;
+    case EngState::kStale:
+      es = "stale";
+      break;
+  }
+  char eng_err[48] = "null";
+  if (this->eng_last_error_[0] != '\0')
+    std::snprintf(eng_err, sizeof(eng_err), "\"%s\"", this->eng_last_error_);
+  const char *ps =
+      this->params_verifying_
+          ? "verifying"
+          : (this->params_writing_
+                 ? "writing"
+                 : (this->params_reading_
+                        ? "reading"
+                        : (this->params_has_error_ ? "failed" : (this->params_loaded_ ? "ready" : "unloaded"))));
+  char p_err[48] = "null";
+  if (this->params_last_error_[0] != '\0')
+    std::snprintf(p_err, sizeof(p_err), "\"%s\"", this->params_last_error_);
+  static char vals[520];
+  std::snprintf(vals, sizeof(vals), "null");
+  if (this->params_loaded_) {
+    static char m_arr[128];
+    static char s_arr[128];
+    m_arr[0] = s_arr[0] = '\0';
+    for (uint8_t i = 0; i < TOTAL_GATES; i++) {
+      char item[8];
+      std::snprintf(item, sizeof(item), "%s%u", i ? "," : "", static_cast<unsigned>(this->params_.move_sens[i]));
+      std::strcat(m_arr, item);
+      std::snprintf(item, sizeof(item), "%s%u", i ? "," : "", static_cast<unsigned>(this->params_.still_sens[i]));
+      std::strcat(s_arr, item);
+    }
+    std::snprintf(vals, sizeof(vals),
+                  "{\"min_gate\":%u,\"max_gate\":%u,\"unmanned_duration_s\":%u,\"out_polarity\":%u,"
+                  "\"move_threshold\":[%s],\"still_threshold\":[%s]}",
+                  static_cast<unsigned>(this->params_.min_gate), static_cast<unsigned>(this->params_.max_gate),
+                  static_cast<unsigned>(this->params_.unmanned_duration_s),
+                  static_cast<unsigned>(this->params_.out_polarity), m_arr, s_arr);
+  }
+  char read_ms_buf[20] = "null";
+  if (this->params_loaded_)
+    std::snprintf(read_ms_buf, sizeof(read_ms_buf), "%lu", static_cast<unsigned long>(this->params_read_ms_));
+  return std::snprintf(out, cap,
+                       "\"radar_engineering\":{\"supported\":true,\"active\":%s,\"state\":\"%s\",\"last_error\":%s,"
+                       "\"updated_ms\":%lu},\"radar_params\":{\"supported\":true,\"model\":\"ld2412\",\"state\":\"%s\","
+                       "\"read_ms\":%s,\"last_error\":%s,\"values\":%s}",
+                       (this->eng_state_ == EngState::kOn) ? "true" : "false", es, eng_err,
+                       static_cast<unsigned long>(this->eng_updated_ms_), ps, read_ms_buf, p_err, vals);
+}
+
+bool ld2412Component::mwcp_radar_sync_thresholds(mwcp_host::RadarView *view) const {
+  if (!view)
+    return false;
+  view->has_engineering_mode = true;
+  if (this->eng_state_ != EngState::kOn)
+    view->engineering_active = false;
+  if (!this->params_loaded_)
+    return false;
+  view->has_gate_threshold = true;
+  view->threshold_n = TOTAL_GATES;
+  view->threshold_ms = this->params_read_ms_;
+  for (uint8_t i = 0; i < TOTAL_GATES; i++) {
+    view->gate_move_th[i] = this->params_.move_sens[i];
+    view->gate_still_th[i] = this->params_.still_sens[i];
+  }
+  return true;
 }
 
 void ld2412Component::inject_mock_data(const std::string &data) {

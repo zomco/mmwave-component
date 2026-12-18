@@ -95,6 +95,22 @@ class MwcpRadar {
   virtual const char *mwcp_radar_firmware_version() const { return nullptr; }
   /// Monotonic counter bumped whenever the cached radar firmware version changes.
   virtual uint32_t mwcp_radar_firmware_revision() const { return 0; }
+  /// Bitmask of mwcp_host::kRadarOp* actions supported by this radar adapter.
+  virtual uint32_t mwcp_radar_op_caps() const { return 0; }
+  /// Start a non-blocking radar action (engineering toggle, params read, validated write+readback).
+  virtual bool mwcp_radar_start_op(const mwcp_host::RadarOpRequest &, uint32_t, char *err_code, size_t err_code_cap,
+                                   char *, size_t, char *, size_t) {
+    if (err_code != nullptr && err_code_cap > 0)
+      std::snprintf(err_code, err_code_cap, "UNSUPPORTED");
+    return false;
+  }
+  virtual mwcp_host::RadarOpPoll mwcp_radar_poll_op(uint32_t, char *, size_t, char *, size_t) {
+    return mwcp_host::RadarOpPoll::kIdle;
+  }
+  virtual void mwcp_on_session_end(uint32_t) {}
+  virtual uint32_t mwcp_radar_op_revision() const { return 0; }
+  virtual int mwcp_radar_format_status(uint32_t, char *, size_t) const { return 0; }
+  virtual bool mwcp_radar_sync_thresholds(mwcp_host::RadarView *) const { return false; }
 };
 
 }  // namespace mmwave_host

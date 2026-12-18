@@ -209,6 +209,7 @@ class LD2453Component : public Component, public uart::UARTDevice, public esphom
   /// 最后一次**成功解析出数据帧**的时刻。与 last_rx_ms_ 不同，它不会被
   /// 那些没能通过帧头/帧尾校验的字节刷新，所以失步时它会停住。
   uint32_t last_frame_ms_{0};
+  bool link_expired_sent_{false};
   uint32_t last_publish_ms_{0};
   uint32_t last_frame_publish_ms_{0};
   uint32_t frame_id_{0};

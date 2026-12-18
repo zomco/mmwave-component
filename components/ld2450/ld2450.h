@@ -394,6 +394,7 @@ class LD2450Component : public Component, public uart::UARTDevice, public esphom
   binary_sensor::BinarySensor *presence_sensor_{nullptr};
   // UART 静默看门狗：记录最后一次收到串口字节的时刻。
   uint32_t last_rx_ms_{0};
+  bool link_expired_sent_{false};
   void check_uart_stale_(uint32_t now);
 
   text_sensor::TextSensor *target_frame_sensor_{nullptr};

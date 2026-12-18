@@ -73,6 +73,13 @@ void LD2452Component::check_uart_stale_(uint32_t now) {
       this->targets_[i].in_boundary->publish_state(false);
   }
   this->publish_areas_();
+  if (!this->link_expired_sent_) {
+    this->link_expired_sent_ = true;
+    mwcp_host::MwcpSample expired;
+    expired.sample_ms = now;
+    expired.link_expired = true;
+    this->emit_mwcp_(expired);
+  }
 }
 
 void LD2452Component::dump_config() {
@@ -358,6 +365,7 @@ void LD2452Component::dispatch_data_frame_() {
     sample.target_count = count;
     sample.presence = any_active;
     mwcp_host::note_areas(sample, areas_);
+    this->link_expired_sent_ = false;
     emit_mwcp_(sample);
   }
 

@@ -211,12 +211,13 @@ int main() {
   bridge.service.begin(id, "0123456789abcdef0123456789abcdef");
   bridge.service.set_radar(&bridge.radar_view);
 
-  // Mirror components/mmwave_host/mmwave_host.cpp:393-407 observer bridge verbatim.
+  // Mirror components/mmwave_host/mmwave_host.cpp:440 observer bridge verbatim.
   radar.mwcp_set_observer(
       [](const mwcp_host::MwcpSample &sample, void *user) {
         auto *ctx = static_cast<HostBridge *>(user);
         mwcp_host::apply_frame(ctx->radar_view, sample);
-        ctx->service.note_observation();
+        if (!sample.link_expired)
+          ctx->service.note_observation();
       },
       &bridge);
 

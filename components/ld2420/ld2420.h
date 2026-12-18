@@ -102,6 +102,15 @@ class LD2420Component final : public Component, public uart::UARTDevice, public 
     return this->firmware_ver_valid_ ? this->firmware_ver_ : nullptr;
   }
   uint32_t mwcp_radar_firmware_revision() const override { return this->radar_fw_rev_; }
+  uint32_t mwcp_radar_op_caps() const override { return mwcp_host::kRadarOpParamsRead | mwcp_host::kRadarOpParamsSet; }
+  bool mwcp_radar_start_op(const mwcp_host::RadarOpRequest &req, uint32_t now_ms, char *err_code, size_t err_code_cap,
+                           char *err_field, size_t err_field_cap, char *err_msg, size_t err_msg_cap) override;
+  mwcp_host::RadarOpPoll mwcp_radar_poll_op(uint32_t now_ms, char *stage, size_t stage_cap, char *err_code,
+                                            size_t err_code_cap) override;
+  void mwcp_on_session_end(uint32_t now_ms) override;
+  uint32_t mwcp_radar_op_revision() const override { return this->op_rev_; }
+  int mwcp_radar_format_status(uint32_t now_ms, char *out, size_t cap) const override;
+  bool mwcp_radar_sync_thresholds(mwcp_host::RadarView *view) const override;
   void emit_mwcp_(const mwcp_host::MwcpSample &sample) {
     if (mwcp_observer_ != nullptr && !mwcp_applying_)
       mwcp_observer_(sample, mwcp_user_);
@@ -303,8 +312,12 @@ class LD2420Component final : public Component, public uart::UARTDevice, public 
   int get_gate_threshold_(uint8_t gate);
   void get_reg_value_(uint16_t reg);
   int get_min_max_distances_timeout_();
-  uint16_t get_mode_() { return this->system_mode_; };
-  void set_mode_(uint16_t mode) { this->system_mode_ = mode; };
+  uint16_t get_mode_() const { return this->system_mode_; };
+  void set_mode_(uint16_t mode) {
+    this->system_mode_ = mode;
+    if (mode != 0x0004)
+      std::memset(this->gate_energy_, 0, sizeof(this->gate_energy_));
+  };
   bool get_presence_() { return this->presence_; };
   void set_presence_(bool presence) { this->presence_ = presence; };
   uint16_t get_distance_() { return this->distance_; };
@@ -369,6 +382,51 @@ class LD2420Component final : public Component, public uart::UARTDevice, public 
 
   uint32_t last_presence_ms_{0};
   uint32_t last_update_ms_{0};
+  uint32_t last_valid_ms_{0};
+  bool link_expired_sent_{false};
+  bool params_loaded_{false};
+  uint32_t params_read_ms_{0};
+
+  enum class OpKind : uint8_t { kNone = 0, kParamsRead, kParamsSet };
+  enum class OpStep : uint8_t {
+    kIdle = 0,
+    kWaitEnable,
+    kPrereadMinMax,
+    kPrereadGate,
+    kWriteMinMax,
+    kWriteGate,
+    kReadMinMax,
+    kReadGate,
+    kWaitEnd,
+    kWaitCleanup,
+  };
+
+  OpKind op_kind_{OpKind::kNone};
+  OpStep op_step_{OpStep::kIdle};
+  mwcp_host::RadarOpPoll op_result_{mwcp_host::RadarOpPoll::kIdle};
+  mwcp_host::RadarOpRequest op_req_{};
+  RegConfigT expected_config_{};
+  RegConfigT scratch_config_{};
+  uint8_t op_gate_idx_{0};
+  uint32_t op_deadline_ms_{0};
+  uint8_t op_tries_{0};
+  bool op_ack_seen_{false};
+  uint8_t op_ack_cmd_{0};
+  bool op_ack_ok_{false};
+  bool op_has_error_{false};
+  char op_error_code_[32]{};
+  uint32_t op_rev_{0};
+
+  void write_cmd_frame_(CmdFrameT &frame);
+  void service_op_(uint32_t now);
+  void send_op_read_min_max_();
+  void send_op_read_gate_(uint8_t gate);
+  void send_op_write_min_max_();
+  void send_op_write_gate_(uint8_t gate);
+  void advance_op_write_or_verify_(uint32_t now);
+  bool compare_params_readback_() const;
+  void start_op_cleanup_(uint32_t now, const char *err_code);
+  bool is_op_config_active_() const { return this->op_step_ != OpStep::kIdle; }
 };
 
 }  // namespace esphome::ld2420

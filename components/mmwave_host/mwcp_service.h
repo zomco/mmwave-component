@@ -15,7 +15,7 @@ static const int kScanCap = 64;
 static const int kTokenCap = 32;
 static const int kCommitRing = 4;
 static const uint32_t kSessionTtlMs = 15000;
-static const int kMaxEventJson = 2048;
+static const int kMaxEventJson = 3072;
 static const int kRadarTargetCap = 8;
 
 static const uint32_t MWCP_CAP_PRESENCE = 1u << 0;
@@ -104,13 +104,19 @@ struct RadarView {
   uint32_t area_ms = 0;
   bool has_enhanced = false;
   bool enhanced_presence = false;
+  bool has_engineering_mode = false;
+  bool engineering_active = false;
   uint8_t gate_n = 0;
-  uint8_t gate_move[16]{};
-  uint8_t gate_still[16]{};
+  bool has_gate_move = false;
+  bool has_gate_still = false;
+  uint32_t gate_ms = 0;
+  uint32_t gate_move[16]{};
+  uint32_t gate_still[16]{};
   bool has_gate_threshold = false;
   uint8_t threshold_n = 0;
-  uint8_t gate_move_th[16]{};
-  uint8_t gate_still_th[16]{};
+  uint32_t threshold_ms = 0;
+  uint32_t gate_move_th[16]{};
+  uint32_t gate_still_th[16]{};
   int target_n = 0;
   RadarTarget targets[kRadarTargetCap]{};
 };
@@ -157,13 +163,17 @@ struct MwcpSample {
   uint8_t area_ready = 0;
   bool has_enhanced = false;
   bool enhanced_presence = false;
+  bool has_engineering_mode = false;
+  bool engineering_active = false;
   uint8_t gate_n = 0;
-  uint8_t gate_move[16]{};
-  uint8_t gate_still[16]{};
+  bool has_gate_move = false;
+  bool has_gate_still = false;
+  uint32_t gate_move[16]{};
+  uint32_t gate_still[16]{};
   bool has_gate_threshold = false;
   uint8_t threshold_n = 0;
-  uint8_t gate_move_th[16]{};
-  uint8_t gate_still_th[16]{};
+  uint32_t gate_move_th[16]{};
+  uint32_t gate_still_th[16]{};
   // Nonzero selects the historical R60 kind path. Zero uses one same-frame sample.
   uint8_t r60_kind = 0;
   int16_t r60_local_x = 0;
@@ -176,8 +186,7 @@ struct MwcpSample {
 
 typedef void (*MwcpObserver)(const MwcpSample &sample, void *user);
 
-template <typename Areas>
-inline void note_areas(MwcpSample &sample, const Areas &areas) {
+template<typename Areas> inline void note_areas(MwcpSample &sample, const Areas &areas) {
   sample.has_areas = true;
   uint8_t bits = 0;
   constexpr uint8_t limit = Areas::kAreas < 8 ? Areas::kAreas : 8;
@@ -197,16 +206,18 @@ inline void note_areas(MwcpSample &sample, const Areas &areas) {
 
 // Near and far radial bands are the two configured 1D slots. The third polygon
 // slot is not a band and must not be reported as an empty area.
-template <typename Areas>
-inline void note_band_areas(MwcpSample &sample, const Areas &areas) {
+template<typename Areas> inline void note_band_areas(MwcpSample &sample, const Areas &areas) {
   note_areas(sample, areas);
-  sample.area_ready = 0x3;
+  sample.area_ready = areas.band_ready_mask();
 }
 
 inline void apply_frame(RadarView &view, const MwcpSample &sample) {
   if (sample.link_expired) {
     view.has_presence = false;
     view.presence = false;
+    view.has_enhanced = false;
+    view.enhanced_presence = false;
+    view.engineering_active = false;
     view.has_distance = false;
     view.target_n = 0;
     view.has_xy = false;
@@ -216,8 +227,16 @@ inline void apply_frame(RadarView &view, const MwcpSample &sample) {
     view.has_moving_energy = false;
     view.has_still_energy = false;
     view.has_body = false;
+    view.has_breath = false;
+    view.has_heart = false;
     view.has_sleep = false;
     view.has_areas = false;
+    view.area_bits = 0;
+    view.has_area_ready = false;
+    view.area_ready = 0;
+    view.gate_n = 0;
+    view.has_gate_move = false;
+    view.has_gate_still = false;
     return;
   }
   view.seen_frame = true;
@@ -227,6 +246,7 @@ inline void apply_frame(RadarView &view, const MwcpSample &sample) {
   view.has_xy = false;
   view.has_speed = false;
   view.has_z = false;
+  view.has_distance = sample.has_distance;
   view.has_motion = sample.has_motion;
   if (sample.has_motion) {
     view.motion_state = sample.motion_state;
@@ -242,34 +262,42 @@ inline void apply_frame(RadarView &view, const MwcpSample &sample) {
     view.still_energy = sample.still_energy;
     view.energy_ms = sample.sample_ms;
   }
+  view.has_areas = sample.has_areas;
   if (sample.has_areas) {
-    view.has_areas = true;
     view.area_bits = sample.area_bits;
     view.has_area_ready = sample.has_area_ready;
     view.area_ready = sample.area_ready;
     view.area_ms = sample.sample_ms;
+  } else {
+    view.area_bits = 0;
+    view.has_area_ready = false;
+    view.area_ready = 0;
   }
-  if (sample.has_enhanced) {
-    view.has_enhanced = true;
-    view.enhanced_presence = sample.enhanced_presence;
-  }
+  view.has_enhanced = sample.has_enhanced;
+  view.enhanced_presence = sample.has_enhanced ? sample.enhanced_presence : false;
+  view.has_engineering_mode = sample.has_engineering_mode;
+  view.engineering_active = sample.has_engineering_mode ? sample.engineering_active : false;
   view.gate_n = sample.gate_n;
-  view.has_gate_threshold = sample.has_gate_threshold;
-  view.threshold_n = sample.threshold_n;
-  if (sample.gate_n > 0 && sample.gate_n <= 16) {
-    for (uint8_t i = 0; i < sample.gate_n; i++) {
+  view.has_gate_move = sample.has_gate_move && sample.gate_n > 0 && sample.gate_n <= 16;
+  view.has_gate_still = sample.has_gate_still && sample.gate_n > 0 && sample.gate_n <= 16;
+  if (view.has_gate_move || view.has_gate_still) {
+    view.gate_ms = sample.sample_ms;
+    for (uint8_t i = 0; i < sample.gate_n && i < 16; i++) {
       view.gate_move[i] = sample.gate_move[i];
       view.gate_still[i] = sample.gate_still[i];
     }
   }
   if (sample.has_gate_threshold && sample.threshold_n > 0 && sample.threshold_n <= 16) {
+    view.has_gate_threshold = true;
+    view.threshold_n = sample.threshold_n;
+    view.threshold_ms = sample.sample_ms;
     for (uint8_t i = 0; i < sample.threshold_n; i++) {
       view.gate_move_th[i] = sample.gate_move_th[i];
       view.gate_still_th[i] = sample.gate_still_th[i];
     }
   }
+  view.has_presence = sample.has_presence;
   if (sample.has_presence) {
-    view.has_presence = true;
     view.presence = sample.presence;
     view.presence_ms = sample.sample_ms;
   }
@@ -362,6 +390,58 @@ struct WifiPort {
   bool (*persist)(void *user, const char *ssid, const char *password);
   bool (*rollback)(void *user);
   void *user;
+};
+
+enum class RadarOpKind : uint8_t {
+  kNone = 0,
+  kEngMode = 1,
+  kParamsRead = 2,
+  kParamsSet = 3,
+};
+
+enum class RadarOpPoll : uint8_t {
+  kIdle = 0,
+  kRunning = 1,
+  kSucceeded = 2,
+  kFailed = 3,
+};
+
+static const uint32_t kRadarOpEngMode = 1u << 0;
+static const uint32_t kRadarOpParamsRead = 1u << 1;
+static const uint32_t kRadarOpParamsSet = 1u << 2;
+
+struct RadarOpRequest {
+  RadarOpKind kind = RadarOpKind::kNone;
+  bool eng_enabled = false;
+  bool has_min_gate = false;
+  uint16_t min_gate = 0;
+  bool has_max_gate = false;
+  uint16_t max_gate = 0;
+  bool has_max_moving_gate = false;
+  uint16_t max_moving_gate = 0;
+  bool has_max_still_gate = false;
+  uint16_t max_still_gate = 0;
+  bool has_unmanned_duration_s = false;
+  uint32_t unmanned_duration_s = 0;
+  bool has_out_polarity = false;
+  uint8_t out_polarity = 0;
+  uint16_t gate_move_mask = 0;
+  uint32_t gate_move_val[16]{};
+  uint16_t gate_still_mask = 0;
+  uint32_t gate_still_val[16]{};
+};
+
+struct RadarPort {
+  void *user = nullptr;
+  uint32_t (*op_caps)(void *user) = nullptr;
+  bool (*start_op)(void *user, const RadarOpRequest &req, uint32_t now_ms, char *err_code, size_t err_code_cap,
+                   char *err_field, size_t err_field_cap, char *err_msg, size_t err_msg_cap) = nullptr;
+  RadarOpPoll (*poll_op)(void *user, uint32_t now_ms, char *stage, size_t stage_cap, char *err_code,
+                         size_t err_code_cap) = nullptr;
+  void (*on_session_end)(void *user, uint32_t now_ms) = nullptr;
+  uint32_t (*revision)(void *user) = nullptr;
+  int (*format_status)(void *user, uint32_t now_ms, char *out, size_t cap) = nullptr;
+  bool (*sync_thresholds)(void *user, RadarView *view) = nullptr;
 };
 
 struct Identity {
@@ -466,6 +546,10 @@ class Service {
   void set_radar_action(int (*reset_module)(void *user), void *user) {
     reset_module_ = reset_module;
     reset_user_ = user;
+  }
+  void set_radar_port(const RadarPort &port) {
+    radar_port_ = port;
+    have_radar_port_ = true;
   }
   void set_radar_firmware_version(const char *ver);
   const char *radar_firmware_version() const { return radar_firmware_version_[0] ? radar_firmware_version_ : nullptr; }
@@ -643,6 +727,11 @@ class Service {
   int stream_rate_[5] = {0, 0, 0, 0, 0};
   bool stream_sent_[5] = {false, false, false, false, false};
   uint32_t stream_last_ms_[5] = {0, 0, 0, 0, 0};
+  RadarPort radar_port_{};
+  bool have_radar_port_ = false;
+  uint32_t last_radar_op_rev_ = 0;
+  char radar_job_[16]{};
+  uint32_t radar_deadline_ms_ = 0;
   bool status_fw_dirty_ = false;
   char radar_firmware_version_[48]{};
   uint32_t clock_ms_ = 0;

@@ -81,6 +81,15 @@ class LD2410BComponent : public Component, public uart::UARTDevice, public espho
     return radar_fw_version_[0] ? radar_fw_version_ : nullptr;
   }
   uint32_t mwcp_radar_firmware_revision() const override { return radar_fw_rev_; }
+  uint32_t mwcp_radar_op_caps() const override { return mwcp_host::kRadarOpParamsRead | mwcp_host::kRadarOpParamsSet; }
+  bool mwcp_radar_start_op(const mwcp_host::RadarOpRequest &req, uint32_t now_ms, char *err_code, size_t err_code_cap,
+                           char *err_field, size_t err_field_cap, char *err_msg, size_t err_msg_cap) override;
+  mwcp_host::RadarOpPoll mwcp_radar_poll_op(uint32_t now_ms, char *stage, size_t stage_cap, char *err_code,
+                                            size_t err_code_cap) override;
+  void mwcp_on_session_end(uint32_t now_ms) override;
+  uint32_t mwcp_radar_op_revision() const override { return op_rev_; }
+  int mwcp_radar_format_status(uint32_t now_ms, char *out, size_t cap) const override;
+  bool mwcp_radar_sync_thresholds(mwcp_host::RadarView *view) const override;
   void emit_mwcp_(const mwcp_host::MwcpSample &sample) {
     if (mwcp_observer_ != nullptr && !mwcp_applying_)
       mwcp_observer_(sample, mwcp_user_);
@@ -267,20 +276,43 @@ class LD2410BComponent : public Component, public uart::UARTDevice, public espho
   std::array<uint8_t, TOTAL_GATES> move_sensitivity_{};
   std::array<uint8_t, TOTAL_GATES> still_sensitivity_{};
   bool sensitivity_known_{false};
+  uint32_t params_read_ms_{0};
+  bool link_expired_sent_{false};
 
-  // A config session stops the data stream, so the UART watchdog has to know
-  // one is running or it reports the radar as gone every time a button is
-  // pressed.
   struct PendingCommand {
     uint8_t command;
     std::vector<uint8_t> value;
   };
-  enum class CommandPhase : uint8_t { IDLE, CONFIG_OPEN, COMMAND_SENT };
+  enum class CommandPhase : uint8_t { IDLE, CONFIG_OPEN, COMMAND_SENT, CLOSING, CLEANUP };
+  enum class OpKind : uint8_t { kNone = 0, kParamsRead, kParamsSet };
+  enum class OpStage : uint8_t { kIdle = 0, kOpening, kPrereading, kWriting, kVerifying, kClosing };
 
   std::vector<PendingCommand> command_queue_;
   CommandPhase command_phase_{CommandPhase::IDLE};
   uint32_t command_next_ms_{0};
   uint32_t config_session_until_{0};
+  uint8_t active_cmd_{0};
+  bool cmd_ack_seen_{false};
+  uint8_t cmd_ack_cmd_{0};
+  bool cmd_ack_ok_{false};
+  uint8_t cmd_tries_{0};
+
+  OpKind op_kind_{OpKind::kNone};
+  OpStage op_stage_{OpStage::kIdle};
+  mwcp_host::RadarOpPoll op_result_{mwcp_host::RadarOpPoll::kIdle};
+  mwcp_host::RadarOpRequest op_req_{};
+  uint8_t expected_max_move_{8};
+  uint8_t expected_max_still_{8};
+  uint16_t expected_unmanned_{5};
+  std::array<uint8_t, TOTAL_GATES> expected_move_th_{};
+  std::array<uint8_t, TOTAL_GATES> expected_still_th_{};
+  bool op_has_error_{false};
+  char op_error_code_[32]{};
+  uint32_t op_rev_{0};
+  bool compare_params_readback_() const;
+  void queue_params_set_writes_();
+  void fail_op_(const char *code, uint32_t now);
+
   char radar_fw_version_[32]{};
   uint32_t radar_fw_rev_{0};
   uint8_t fw_query_attempts_{0};

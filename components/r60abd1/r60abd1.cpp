@@ -719,8 +719,10 @@ void R60ABD1Component::publish_areas_() {
   }
   R60HostObservation sample;
   sample.kind = 10;
-  sample.distance_cm = static_cast<uint16_t>((areas_.occupied(0) ? 1 : 0) | (areas_.occupied(1) ? 2 : 0) |
-                                              (areas_.occupied(2) ? 4 : 0));
+  sample.distance_cm =
+      static_cast<uint16_t>((areas_.occupied(0) ? 1 : 0) | (areas_.occupied(1) ? 2 : 0) | (areas_.occupied(2) ? 4 : 0));
+  sample.has_area_ready = true;
+  sample.area_ready = areas_.ready_mask();
   sample.sample_ms = millis();
   notify_host_(sample);
 }

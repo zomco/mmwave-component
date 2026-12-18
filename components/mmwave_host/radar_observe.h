@@ -11,7 +11,7 @@ namespace mwcp_host {
 // independent metrics.
 inline void apply_observation(RadarView &view, uint8_t kind, bool presence, uint16_t distance_cm, int16_t local_x,
                               int16_t local_y, int16_t local_z, float room_x, float room_y, bool in_boundary,
-                              float rate, uint32_t sample_ms) {
+                              float rate, uint32_t sample_ms, bool has_area_ready = false, uint8_t area_ready = 0) {
   view.seen_frame = true;
   view.last_frame_ms = sample_ms;
   view.frames++;
@@ -63,6 +63,8 @@ inline void apply_observation(RadarView &view, uint8_t kind, bool presence, uint
   if (kind == 10) {
     view.has_areas = true;
     view.area_bits = static_cast<uint8_t>(distance_cm & 7);
+    view.has_area_ready = has_area_ready;
+    view.area_ready = static_cast<uint8_t>(area_ready & 7);
     view.area_ms = sample_ms;
   }
 }
