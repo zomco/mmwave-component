@@ -211,6 +211,13 @@ template<typename Areas> inline void note_band_areas(MwcpSample &sample, const A
   sample.area_ready = areas.band_ready_mask();
 }
 
+template<typename Areas> inline void note_band_areas_unknown(MwcpSample &sample, const Areas &areas) {
+  sample.has_areas = false;
+  sample.area_bits = 0;
+  sample.has_area_ready = true;
+  sample.area_ready = areas.band_ready_mask();
+}
+
 inline void apply_frame(RadarView &view, const MwcpSample &sample) {
   if (sample.link_expired) {
     view.has_presence = false;
@@ -265,12 +272,16 @@ inline void apply_frame(RadarView &view, const MwcpSample &sample) {
   view.has_areas = sample.has_areas;
   if (sample.has_areas) {
     view.area_bits = sample.area_bits;
-    view.has_area_ready = sample.has_area_ready;
-    view.area_ready = sample.area_ready;
     view.area_ms = sample.sample_ms;
   } else {
     view.area_bits = 0;
-    view.has_area_ready = false;
+  }
+  view.has_area_ready = sample.has_area_ready;
+  if (sample.has_area_ready) {
+    view.area_ready = sample.area_ready;
+    if (!sample.has_areas)
+      view.area_ms = sample.sample_ms;
+  } else {
     view.area_ready = 0;
   }
   view.has_enhanced = sample.has_enhanced;
@@ -429,6 +440,22 @@ struct RadarOpRequest {
   uint32_t gate_move_val[16]{};
   uint16_t gate_still_mask = 0;
   uint32_t gate_still_val[16]{};
+  bool has_base_min_gate = false;
+  uint16_t base_min_gate = 0;
+  bool has_base_max_gate = false;
+  uint16_t base_max_gate = 0;
+  bool has_base_max_moving_gate = false;
+  uint16_t base_max_moving_gate = 0;
+  bool has_base_max_still_gate = false;
+  uint16_t base_max_still_gate = 0;
+  bool has_base_unmanned_duration_s = false;
+  uint32_t base_unmanned_duration_s = 0;
+  bool has_base_out_polarity = false;
+  uint8_t base_out_polarity = 0;
+  uint16_t base_move_mask = 0;
+  uint32_t base_move_val[16]{};
+  uint16_t base_still_mask = 0;
+  uint32_t base_still_val[16]{};
 };
 
 struct RadarPort {
@@ -439,6 +466,7 @@ struct RadarPort {
   RadarOpPoll (*poll_op)(void *user, uint32_t now_ms, char *stage, size_t stage_cap, char *err_code,
                          size_t err_code_cap) = nullptr;
   void (*on_session_end)(void *user, uint32_t now_ms) = nullptr;
+  void (*cancel_op)(void *user, uint32_t now_ms, const char *reason) = nullptr;
   uint32_t (*revision)(void *user) = nullptr;
   int (*format_status)(void *user, uint32_t now_ms, char *out, size_t cap) = nullptr;
   bool (*sync_thresholds)(void *user, RadarView *view) = nullptr;

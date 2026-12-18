@@ -476,19 +476,17 @@ void RD03EComponent::handle_data_frame_() {
   }
   {
     const bool present_now = status != 0;
+    const bool distance_known = present_now && distance_cm > 0;
     bool in_boundary_now = false;
-    if (present_now && distance_cm > 0)
+    if (distance_known)
       in_boundary_now = apply(static_cast<float>(distance_cm), cal_).in_boundary;
-    const float range_cm = present_now ? static_cast<float>(distance_cm) : 0.f;
-    const float speed = (status == 0x01) ? 999.f : 0.f;
-    this->areas_.update_bands(present_now, in_boundary_now, range_cm, speed, now_ms);
     mwcp_host::MwcpSample sample;
     sample.sample_ms = now_ms;
     sample.has_presence = true;
     sample.presence = present_now;
     sample.has_motion = true;
     sample.motion_state = status;
-    if (present_now && distance_cm > 0) {
+    if (distance_known) {
       sample.has_distance = true;
       sample.distance_cm = distance_cm;
       sample.target_count = 1;
@@ -497,9 +495,17 @@ void RD03EComponent::handle_data_frame_() {
       slot.range = true;
       slot.range_cm = distance_cm;
     }
+    if (!present_now || distance_known) {
+      const float range_cm = distance_known ? static_cast<float>(distance_cm) : 0.f;
+      const float speed = (status == 0x01) ? 999.f : 0.f;
+      this->areas_.update_bands(distance_known, in_boundary_now, range_cm, speed, now_ms);
+      mwcp_host::note_band_areas(sample, this->areas_);
+    } else {
+      mwcp_host::note_band_areas_unknown(sample, this->areas_);
+    }
     sample.has_enhanced = true;
-    sample.enhanced_presence = this->boundary_gates_presence_ ? (present_now && in_boundary_now) : present_now;
-    mwcp_host::note_band_areas(sample, this->areas_);
+    sample.enhanced_presence =
+        (this->boundary_gates_presence_ && distance_known) ? (present_now && in_boundary_now) : present_now;
     this->link_expired_sent_ = false;
     this->emit_mwcp_(sample);
   }
@@ -544,7 +550,8 @@ void RD03EComponent::handle_data_frame_() {
   if (presence_sensor_)
     presence_sensor_->publish_state(gated);
 
-  this->publish_areas_();
+  if (!present || distance_cm > 0)
+    this->publish_areas_();
 
   ESP_LOGD(TAG, "Status: %u  Distance: %u cm (raw status=%u distance=%u cm)", status, distance_cm, data_status_,
            static_cast<uint16_t>(data_dist_l_) | (static_cast<uint16_t>(data_dist_h_) << 8));

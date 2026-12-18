@@ -396,7 +396,8 @@ void LD2420Component::loop() {
       this->presence_sensor_->publish_state(false);
     }
     this->areas_.update_bands(false, false, 0.f, 0.f, now);
-    this->publish_areas_();
+    if (!this->presence_ || this->distance_ > 0)
+      this->publish_areas_();
     if (!this->link_expired_sent_) {
       this->link_expired_sent_ = true;
       mwcp_host::MwcpSample expired;
@@ -411,7 +412,8 @@ void LD2420Component::loop() {
       this->presence_sensor_->publish_state(false);
     }
     this->areas_.update_bands(false, false, 0.f, 0.f, now);
-    this->publish_areas_();
+    if (!this->presence_ || this->distance_ > 0)
+      this->publish_areas_();
   }
 }
 
@@ -575,10 +577,13 @@ void LD2420Component::handle_energy_mode_(uint8_t *buffer, int len) {
     this->last_presence_ms_ = App.get_loop_component_start_time();
   }
   {
+    const bool distance_known = this->presence_ && this->distance_ > 0;
     const auto area_pos = this->transform_1d(this->distance_);
-    const bool located = this->presence_ && this->distance_ > 0;
-    const float range_cm = located ? static_cast<float>(this->distance_) : 0.f;
-    this->areas_.update_bands(located, area_pos.in_boundary, range_cm, 0.f, millis());
+    const bool located = this->presence_ && distance_known;
+    if (!this->presence_ || distance_known) {
+      const float range_cm = located ? static_cast<float>(this->distance_) : 0.f;
+      this->areas_.update_bands(located, area_pos.in_boundary, range_cm, 0.f, millis());
+    }
     mwcp_host::MwcpSample sample;
     sample.sample_ms = millis();
     sample.has_presence = true;
@@ -611,7 +616,10 @@ void LD2420Component::handle_energy_mode_(uint8_t *buffer, int len) {
         sample.gate_still_th[i] = this->current_config.still_thresh[i];
       }
     }
-    mwcp_host::note_band_areas(sample, this->areas_);
+    if (!this->presence_ || distance_known)
+      mwcp_host::note_band_areas(sample, this->areas_);
+    else
+      mwcp_host::note_band_areas_unknown(sample, this->areas_);
     this->emit_mwcp_(sample);
   }
 
@@ -650,7 +658,8 @@ void LD2420Component::handle_energy_mode_(uint8_t *buffer, int len) {
   if (this->in_boundary_sensor_)
     this->in_boundary_sensor_->publish_state(t1d.in_boundary);
 
-  this->publish_areas_();
+  if (!this->presence_ || this->distance_ > 0)
+    this->publish_areas_();
 
   if (this->current_operating_mode == OP_CALIBRATE_MODE) {
     this->auto_calibrate_sensitivity();
@@ -670,8 +679,10 @@ void LD2420Component::handle_simple_mode_(const uint8_t *inbuf, int len) {
   while (true) {
     if (pos >= 2 && inbuf[pos - 2] == 'O' && inbuf[pos - 1] == 'F' && inbuf[pos] == 'F') {
       this->set_presence_(false);
+      this->set_distance_(0);
     } else if (pos >= 1 && inbuf[pos - 1] == 'O' && inbuf[pos] == 'N') {
       this->set_presence_(true);
+      this->set_distance_(0);
     }
     if (inbuf[pos] >= '0' && inbuf[pos] <= '9') {
       if (index < bufsize - 1) {
@@ -685,7 +696,7 @@ void LD2420Component::handle_simple_mode_(const uint8_t *inbuf, int len) {
     }
   }
   outbuf[index] = '\0';
-  if (index > 1) {
+  if (index > 0) {
     this->set_distance_(strtol(outbuf, &endptr, 10));
   }
 
@@ -695,10 +706,13 @@ void LD2420Component::handle_simple_mode_(const uint8_t *inbuf, int len) {
   this->last_valid_ms_ = millis();
   this->link_expired_sent_ = false;
   {
+    const bool distance_known = this->presence_ && this->distance_ > 0;
     const auto area_pos = this->transform_1d(this->distance_);
-    const bool located = this->presence_ && this->distance_ > 0;
-    const float range_cm = located ? static_cast<float>(this->distance_) : 0.f;
-    this->areas_.update_bands(located, area_pos.in_boundary, range_cm, 0.f, millis());
+    const bool located = this->presence_ && distance_known;
+    if (!this->presence_ || distance_known) {
+      const float range_cm = located ? static_cast<float>(this->distance_) : 0.f;
+      this->areas_.update_bands(located, area_pos.in_boundary, range_cm, 0.f, millis());
+    }
     mwcp_host::MwcpSample sample;
     sample.sample_ms = millis();
     sample.has_presence = true;
@@ -728,7 +742,10 @@ void LD2420Component::handle_simple_mode_(const uint8_t *inbuf, int len) {
         sample.gate_still_th[i] = this->current_config.still_thresh[i];
       }
     }
-    mwcp_host::note_band_areas(sample, this->areas_);
+    if (!this->presence_ || distance_known)
+      mwcp_host::note_band_areas(sample, this->areas_);
+    else
+      mwcp_host::note_band_areas_unknown(sample, this->areas_);
     this->emit_mwcp_(sample);
   }
 
@@ -765,7 +782,8 @@ void LD2420Component::handle_simple_mode_(const uint8_t *inbuf, int len) {
     if (this->in_boundary_sensor_)
       this->in_boundary_sensor_->publish_state(t1d.in_boundary);
 
-    this->publish_areas_();
+    if (!this->presence_ || this->distance_ > 0)
+      this->publish_areas_();
   }
 }
 
@@ -803,18 +821,21 @@ void LD2420Component::handle_ack_data_(uint8_t *buffer, int len) {
   }
   uint32_t hdr = 0;
   std::memcpy(&hdr, buffer, sizeof(hdr));
-  if (hdr != CMD_FRAME_HEADER || buffer[CMD_FRAME_STATUS] != 0x01)
+  if (hdr != CMD_FRAME_HEADER || buffer[CMD_FRAME_STATUS] != 0x01 ||
+      std::memcmp(&buffer[len - 4], &CMD_FRAME_FOOTER, sizeof(CMD_FRAME_FOOTER)) != 0)
     return;
   this->cmd_reply_.command = buffer[CMD_FRAME_COMMAND];
   this->cmd_reply_.length = buffer[CMD_FRAME_DATA_LENGTH];
   const uint16_t frame_inner_len = static_cast<uint16_t>(buffer[CMD_FRAME_DATA_LENGTH]) |
                                    (static_cast<uint16_t>(buffer[CMD_FRAME_DATA_LENGTH + 1]) << 8);
   uint16_t data_pos = 0;
-  if (frame_inner_len > CMD_MAX_BYTES || frame_inner_len < 4 || len < static_cast<int>(frame_inner_len + 10)) {
+  if (frame_inner_len > CMD_MAX_BYTES || frame_inner_len < 4 || len != static_cast<int>(frame_inner_len + 10)) {
     ESP_LOGW(TAG, "Invalid command frame len=%d inner=%u", len, static_cast<unsigned>(frame_inner_len));
     return;
   }
   memcpy(&this->cmd_reply_.error, &buffer[CMD_ERROR_WORD], sizeof(this->cmd_reply_.error));
+  this->cmd_reply_.data_length = 0;
+  std::memset(this->cmd_reply_.data, 0, sizeof(this->cmd_reply_.data));
   this->op_ack_seen_ = true;
   this->op_ack_cmd_ = this->cmd_reply_.command;
   this->op_ack_ok_ = (this->cmd_reply_.error == 0);
@@ -832,13 +853,13 @@ void LD2420Component::handle_ack_data_(uint8_t *buffer, int len) {
       break;
     case (CMD_READ_REGISTER): {
       ESP_LOGV(TAG, "Read register: CMD = %2X %s", CMD_READ_REGISTER, result);
-      // TODO Read/Write register is not implemented yet, this will get flushed out to a proper header file
       data_pos = 0x0A;
-      uint16_t reg_count = std::min<uint16_t>((buffer[CMD_FRAME_DATA_LENGTH] - 4) / CMD_REG_DATA_REPLY_SIZE,
+      uint16_t reg_count = std::min<uint16_t>((frame_inner_len - 4) / CMD_REG_DATA_REPLY_SIZE,
                                               sizeof(this->cmd_reply_.data) / sizeof(this->cmd_reply_.data[0]));
       for (uint16_t i = 0; i < reg_count; i++) {
         memcpy(&this->cmd_reply_.data[i], &buffer[data_pos + i * CMD_REG_DATA_REPLY_SIZE], CMD_REG_DATA_REPLY_SIZE);
       }
+      this->cmd_reply_.data_length = reg_count;
       break;
     }
     case (CMD_WRITE_REGISTER):
@@ -849,13 +870,25 @@ void LD2420Component::handle_ack_data_(uint8_t *buffer, int len) {
       break;
     case (CMD_READ_ABD_PARAM): {
       ESP_LOGV(TAG, "Read gate parameter(s): %2X %s", CMD_READ_ABD_PARAM, result);
+      const uint16_t payload_bytes = static_cast<uint16_t>(frame_inner_len - 4);
+      if (payload_bytes % CMD_ABD_DATA_REPLY_SIZE != 0) {
+        this->op_ack_ok_ = false;
+        this->cmd_reply_.ack = false;
+        break;
+      }
       data_pos = CMD_ABD_DATA_REPLY_START;
-      uint16_t abd_count = std::min<uint16_t>((buffer[CMD_FRAME_DATA_LENGTH] - 4) / CMD_ABD_DATA_REPLY_SIZE,
-                                              sizeof(this->cmd_reply_.data) / sizeof(this->cmd_reply_.data[0]));
-      for (uint16_t i = 0; i < abd_count; i++) {
+      uint16_t raw_count = payload_bytes / CMD_ABD_DATA_REPLY_SIZE;
+      const uint16_t max_items = sizeof(this->cmd_reply_.data) / sizeof(this->cmd_reply_.data[0]);
+      if (raw_count > max_items) {
+        this->op_ack_ok_ = false;
+        this->cmd_reply_.ack = false;
+        break;
+      }
+      for (uint16_t i = 0; i < raw_count; i++) {
         memcpy(&this->cmd_reply_.data[i], &buffer[data_pos + i * CMD_ABD_DATA_REPLY_SIZE],
                sizeof(this->cmd_reply_.data[i]));
       }
+      this->cmd_reply_.data_length = raw_count;
       break;
     }
     case (CMD_WRITE_SYS_PARAM):
@@ -1239,21 +1272,18 @@ void LD2420Component::send_op_write_min_max_() {
   f.header = CMD_FRAME_HEADER;
   f.command = CMD_WRITE_ABD_PARAM;
   f.data_length = 0;
-  const uint32_t min_v = this->expected_config_.min_gate;
-  const uint32_t max_v = this->expected_config_.max_gate;
-  const uint32_t to_v = this->expected_config_.timeout;
-  memcpy(&f.data[f.data_length], &CMD_MIN_GATE_REG, sizeof(CMD_MIN_GATE_REG));
-  f.data_length += sizeof(CMD_MIN_GATE_REG);
-  memcpy(&f.data[f.data_length], &min_v, sizeof(min_v));
-  f.data_length += sizeof(min_v);
-  memcpy(&f.data[f.data_length], &CMD_MAX_GATE_REG, sizeof(CMD_MAX_GATE_REG));
-  f.data_length += sizeof(CMD_MAX_GATE_REG);
-  memcpy(&f.data[f.data_length], &max_v, sizeof(max_v));
-  f.data_length += sizeof(max_v);
-  memcpy(&f.data[f.data_length], &CMD_TIMEOUT_REG, sizeof(CMD_TIMEOUT_REG));
-  f.data_length += sizeof(CMD_TIMEOUT_REG);
-  memcpy(&f.data[f.data_length], &to_v, sizeof(to_v));
-  f.data_length += sizeof(to_v);
+  auto append_word = [&](uint16_t reg, uint32_t val) {
+    memcpy(&f.data[f.data_length], &reg, sizeof(reg));
+    f.data_length += sizeof(reg);
+    memcpy(&f.data[f.data_length], &val, sizeof(val));
+    f.data_length += sizeof(val);
+  };
+  if (this->op_req_.has_min_gate)
+    append_word(CMD_MIN_GATE_REG, this->expected_config_.min_gate);
+  if (this->op_req_.has_max_gate)
+    append_word(CMD_MAX_GATE_REG, this->expected_config_.max_gate);
+  if (this->op_req_.has_unmanned_duration_s)
+    append_word(CMD_TIMEOUT_REG, this->expected_config_.timeout);
   f.footer = CMD_FRAME_FOOTER;
   this->write_cmd_frame_(f);
 }
@@ -1263,33 +1293,63 @@ void LD2420Component::send_op_write_gate_(uint8_t gate) {
   f.header = CMD_FRAME_HEADER;
   f.command = CMD_WRITE_ABD_PARAM;
   f.data_length = 0;
-  memcpy(&f.data[f.data_length], &CMD_GATE_MOVE_THRESH[gate], sizeof(CMD_GATE_MOVE_THRESH[gate]));
-  f.data_length += sizeof(CMD_GATE_MOVE_THRESH[gate]);
-  memcpy(&f.data[f.data_length], &this->expected_config_.move_thresh[gate],
-         sizeof(this->expected_config_.move_thresh[gate]));
-  f.data_length += sizeof(this->expected_config_.move_thresh[gate]);
-  memcpy(&f.data[f.data_length], &CMD_GATE_STILL_THRESH[gate], sizeof(CMD_GATE_STILL_THRESH[gate]));
-  f.data_length += sizeof(CMD_GATE_STILL_THRESH[gate]);
-  memcpy(&f.data[f.data_length], &this->expected_config_.still_thresh[gate],
-         sizeof(this->expected_config_.still_thresh[gate]));
-  f.data_length += sizeof(this->expected_config_.still_thresh[gate]);
+  auto append_word = [&](uint16_t reg, uint32_t val) {
+    memcpy(&f.data[f.data_length], &reg, sizeof(reg));
+    f.data_length += sizeof(reg);
+    memcpy(&f.data[f.data_length], &val, sizeof(val));
+    f.data_length += sizeof(val);
+  };
+  if (this->op_req_.gate_move_mask & (1u << gate))
+    append_word(CMD_GATE_MOVE_THRESH[gate], this->expected_config_.move_thresh[gate]);
+  if (this->op_req_.gate_still_mask & (1u << gate))
+    append_word(CMD_GATE_STILL_THRESH[gate], this->expected_config_.still_thresh[gate]);
   f.footer = CMD_FRAME_FOOTER;
   this->write_cmd_frame_(f);
 }
 
-bool LD2420Component::compare_params_readback_() const {
-  if (this->op_req_.has_min_gate && this->scratch_config_.min_gate != this->expected_config_.min_gate)
-    return false;
-  if (this->op_req_.has_max_gate && this->scratch_config_.max_gate != this->expected_config_.max_gate)
-    return false;
-  if (this->op_req_.has_unmanned_duration_s && this->scratch_config_.timeout != this->expected_config_.timeout)
+bool LD2420Component::check_params_conflict_() const {
+  if (this->op_req_.has_base_min_gate && this->scratch_config_.min_gate != this->op_req_.base_min_gate)
+    return true;
+  if (this->op_req_.has_base_max_gate && this->scratch_config_.max_gate != this->op_req_.base_max_gate)
+    return true;
+  if (this->op_req_.has_base_unmanned_duration_s &&
+      this->scratch_config_.timeout != static_cast<uint16_t>(this->op_req_.base_unmanned_duration_s))
+    return true;
+  for (uint8_t i = 0; i < TOTAL_GATES; i++) {
+    if ((this->op_req_.base_move_mask & (1u << i)) != 0 &&
+        this->scratch_config_.move_thresh[i] != this->op_req_.base_move_val[i])
+      return true;
+    if ((this->op_req_.base_still_mask & (1u << i)) != 0 &&
+        this->scratch_config_.still_thresh[i] != this->op_req_.base_still_val[i])
+      return true;
+  }
+  return false;
+}
+
+bool LD2420Component::readback_matches_baseline_() const {
+  if (this->scratch_config_.min_gate != this->baseline_config_.min_gate ||
+      this->scratch_config_.max_gate != this->baseline_config_.max_gate ||
+      this->scratch_config_.timeout != this->baseline_config_.timeout)
     return false;
   for (uint8_t i = 0; i < TOTAL_GATES; i++) {
-    if ((this->op_req_.gate_move_mask & (1u << i)) != 0 &&
-        this->scratch_config_.move_thresh[i] != this->expected_config_.move_thresh[i])
+    if (this->scratch_config_.move_thresh[i] != this->baseline_config_.move_thresh[i] ||
+        this->scratch_config_.still_thresh[i] != this->baseline_config_.still_thresh[i])
       return false;
-    if ((this->op_req_.gate_still_mask & (1u << i)) != 0 &&
-        this->scratch_config_.still_thresh[i] != this->expected_config_.still_thresh[i])
+  }
+  return true;
+}
+
+bool LD2420Component::compare_params_readback_() const {
+  if (this->scratch_config_.min_gate != this->expected_config_.min_gate)
+    return false;
+  if (this->scratch_config_.max_gate != this->expected_config_.max_gate)
+    return false;
+  if (this->scratch_config_.timeout != this->expected_config_.timeout)
+    return false;
+  for (uint8_t i = 0; i < TOTAL_GATES; i++) {
+    if (this->scratch_config_.move_thresh[i] != this->expected_config_.move_thresh[i])
+      return false;
+    if (this->scratch_config_.still_thresh[i] != this->expected_config_.still_thresh[i])
       return false;
   }
   return true;
@@ -1316,6 +1376,7 @@ void LD2420Component::advance_op_write_or_verify_(uint32_t now) {
         return g;
     return -1;
   };
+  this->baseline_config_ = this->current_config;
   this->expected_config_ = this->current_config;
   if (this->op_req_.has_min_gate)
     this->expected_config_.min_gate = this->op_req_.min_gate;
@@ -1334,6 +1395,7 @@ void LD2420Component::advance_op_write_or_verify_(uint32_t now) {
     return;
   }
   if (this->op_req_.has_min_gate || this->op_req_.has_max_gate || this->op_req_.has_unmanned_duration_s) {
+    this->op_writes_started_ = true;
     this->send_op_write_min_max_();
     this->op_step_ = OpStep::kWriteMinMax;
   } else {
@@ -1342,6 +1404,7 @@ void LD2420Component::advance_op_write_or_verify_(uint32_t now) {
       this->send_op_read_min_max_();
       this->op_step_ = OpStep::kReadMinMax;
     } else {
+      this->op_writes_started_ = true;
       this->op_gate_idx_ = static_cast<uint8_t>(g);
       this->send_op_write_gate_(this->op_gate_idx_);
       this->op_step_ = OpStep::kWriteGate;
@@ -1356,12 +1419,16 @@ void LD2420Component::service_op_(uint32_t now) {
   if (this->op_step_ == OpStep::kIdle)
     return;
   if (this->op_step_ == OpStep::kWaitCleanup) {
-    if (this->op_ack_seen_ || static_cast<int32_t>(now - this->op_deadline_ms_) >= 0) {
+    if ((this->op_ack_seen_ && this->op_ack_cmd_ == static_cast<uint8_t>(CMD_DISABLE_CONF)) ||
+        static_cast<int32_t>(now - this->op_deadline_ms_) >= 0) {
+      this->op_ack_seen_ = false;
       this->op_step_ = OpStep::kIdle;
       this->op_result_ = mwcp_host::RadarOpPoll::kFailed;
       this->op_has_error_ = true;
       this->op_kind_ = OpKind::kNone;
       this->op_rev_++;
+    } else if (this->op_ack_seen_) {
+      this->op_ack_seen_ = false;
     }
     return;
   }
@@ -1383,11 +1450,20 @@ void LD2420Component::service_op_(uint32_t now) {
     f.footer = CMD_FRAME_FOOTER;
     this->write_cmd_frame_(f);
   };
+  auto next_gate = [&](uint8_t start) -> int {
+    const uint16_t mask = this->op_req_.gate_move_mask | this->op_req_.gate_still_mask;
+    for (uint8_t g = start; g < TOTAL_GATES; g++)
+      if (mask & (1u << g))
+        return g;
+    return -1;
+  };
+
+  const bool is_write_step = (this->op_step_ == OpStep::kWriteMinMax || this->op_step_ == OpStep::kWriteGate);
 
   if (!this->op_ack_seen_) {
     if (static_cast<int32_t>(now - this->op_deadline_ms_) < 0)
       return;
-    if (this->op_tries_++ < 1) {
+    if (!is_write_step && this->op_tries_++ < 1) {
       switch (this->op_step_) {
         case OpStep::kWaitEnable:
           send_enable();
@@ -1400,12 +1476,6 @@ void LD2420Component::service_op_(uint32_t now) {
         case OpStep::kReadGate:
           this->send_op_read_gate_(this->op_gate_idx_);
           break;
-        case OpStep::kWriteMinMax:
-          this->send_op_write_min_max_();
-          break;
-        case OpStep::kWriteGate:
-          this->send_op_write_gate_(this->op_gate_idx_);
-          break;
         case OpStep::kWaitEnd:
           send_end();
           break;
@@ -1413,6 +1483,20 @@ void LD2420Component::service_op_(uint32_t now) {
           break;
       }
       this->op_deadline_ms_ = now + 400;
+      return;
+    }
+    if (is_write_step) {
+      this->op_write_ack_lost_ = true;
+      if ((this->op_step_ == OpStep::kWriteMinMax && next_gate(0) >= 0) ||
+          (this->op_step_ == OpStep::kWriteGate && next_gate(static_cast<uint8_t>(this->op_gate_idx_ + 1)) >= 0)) {
+        this->op_write_partial_ = true;
+      }
+      this->scratch_config_ = RegConfigT{};
+      this->send_op_read_min_max_();
+      this->op_step_ = OpStep::kReadMinMax;
+      this->op_deadline_ms_ = now + 400;
+      this->op_tries_ = 0;
+      this->op_rev_++;
       return;
     }
     if (this->op_step_ == OpStep::kWaitEnd) {
@@ -1424,7 +1508,10 @@ void LD2420Component::service_op_(uint32_t now) {
       this->op_rev_++;
       return;
     }
-    this->start_op_cleanup_(now, "ACK_TIMEOUT");
+    this->start_op_cleanup_(now, (this->op_step_ == OpStep::kReadMinMax || this->op_step_ == OpStep::kReadGate) &&
+                                         this->op_kind_ == OpKind::kParamsSet
+                                     ? "VERIFY_READBACK_FAILED"
+                                     : "ACK_TIMEOUT");
     return;
   }
 
@@ -1455,6 +1542,16 @@ void LD2420Component::service_op_(uint32_t now) {
   if (got_cmd != expect)
     return;
   if (!got_ok) {
+    if (is_write_step && this->op_writes_acked_ > 0) {
+      this->op_write_partial_ = true;
+      this->scratch_config_ = RegConfigT{};
+      this->send_op_read_min_max_();
+      this->op_step_ = OpStep::kReadMinMax;
+      this->op_deadline_ms_ = now + 400;
+      this->op_tries_ = 0;
+      this->op_rev_++;
+      return;
+    }
     if (this->op_step_ == OpStep::kWaitEnd) {
       this->op_step_ = OpStep::kIdle;
       std::snprintf(this->op_error_code_, sizeof(this->op_error_code_), "CONFIG_EXIT_FAILED");
@@ -1468,31 +1565,26 @@ void LD2420Component::service_op_(uint32_t now) {
     return;
   }
 
-  auto next_gate = [&](uint8_t start) -> int {
-    const uint16_t mask = this->op_req_.gate_move_mask | this->op_req_.gate_still_mask;
-    for (uint8_t g = start; g < TOTAL_GATES; g++)
-      if (mask & (1u << g))
-        return g;
-    return -1;
-  };
-
   switch (this->op_step_) {
     case OpStep::kWaitEnable:
+      this->scratch_config_ = RegConfigT{};
       if (this->op_kind_ == OpKind::kParamsRead) {
         this->send_op_read_min_max_();
         this->op_step_ = OpStep::kReadMinMax;
-      } else if (!this->params_loaded_) {
+      } else {
         this->send_op_read_min_max_();
         this->op_step_ = OpStep::kPrereadMinMax;
-      } else {
-        this->advance_op_write_or_verify_(now);
-        return;
       }
       this->op_deadline_ms_ = now + 400;
       this->op_tries_ = 0;
       this->op_rev_++;
       break;
     case OpStep::kPrereadMinMax:
+      if (this->cmd_reply_.data_length != 3 || this->cmd_reply_.data[0] > 15 || this->cmd_reply_.data[1] > 15 ||
+          this->cmd_reply_.data[0] > this->cmd_reply_.data[1] || this->cmd_reply_.data[2] > 65535u) {
+        this->start_op_cleanup_(now, "ACK_INVALID");
+        return;
+      }
       this->scratch_config_.min_gate = static_cast<uint16_t>(this->cmd_reply_.data[0]);
       this->scratch_config_.max_gate = static_cast<uint16_t>(this->cmd_reply_.data[1]);
       this->scratch_config_.timeout = static_cast<uint16_t>(this->cmd_reply_.data[2]);
@@ -1503,6 +1595,11 @@ void LD2420Component::service_op_(uint32_t now) {
       this->op_tries_ = 0;
       break;
     case OpStep::kPrereadGate:
+      if (this->cmd_reply_.data_length != 2 || this->cmd_reply_.data[0] > 1000000000ul ||
+          this->cmd_reply_.data[1] > 1000000000ul) {
+        this->start_op_cleanup_(now, "ACK_INVALID");
+        return;
+      }
       this->scratch_config_.move_thresh[this->op_gate_idx_] = this->cmd_reply_.data[0];
       this->scratch_config_.still_thresh[this->op_gate_idx_] = this->cmd_reply_.data[1];
       if (this->op_gate_idx_ + 1 < TOTAL_GATES) {
@@ -1515,16 +1612,22 @@ void LD2420Component::service_op_(uint32_t now) {
         this->new_config = this->scratch_config_;
         this->params_loaded_ = true;
         this->params_read_ms_ = now;
+        if (this->check_params_conflict_()) {
+          this->start_op_cleanup_(now, "REVISION_CONFLICT");
+          return;
+        }
         this->advance_op_write_or_verify_(now);
       }
       break;
     case OpStep::kWriteMinMax: {
+      this->op_writes_acked_++;
       const int g = next_gate(0);
       if (g >= 0) {
         this->op_gate_idx_ = static_cast<uint8_t>(g);
         this->send_op_write_gate_(this->op_gate_idx_);
         this->op_step_ = OpStep::kWriteGate;
       } else {
+        this->scratch_config_ = RegConfigT{};
         this->send_op_read_min_max_();
         this->op_step_ = OpStep::kReadMinMax;
         this->op_rev_++;
@@ -1534,11 +1637,13 @@ void LD2420Component::service_op_(uint32_t now) {
       break;
     }
     case OpStep::kWriteGate: {
+      this->op_writes_acked_++;
       const int g = next_gate(static_cast<uint8_t>(this->op_gate_idx_ + 1));
       if (g >= 0) {
         this->op_gate_idx_ = static_cast<uint8_t>(g);
         this->send_op_write_gate_(this->op_gate_idx_);
       } else {
+        this->scratch_config_ = RegConfigT{};
         this->send_op_read_min_max_();
         this->op_step_ = OpStep::kReadMinMax;
         this->op_rev_++;
@@ -1548,6 +1653,11 @@ void LD2420Component::service_op_(uint32_t now) {
       break;
     }
     case OpStep::kReadMinMax:
+      if (this->cmd_reply_.data_length != 3 || this->cmd_reply_.data[0] > 15 || this->cmd_reply_.data[1] > 15 ||
+          this->cmd_reply_.data[0] > this->cmd_reply_.data[1] || this->cmd_reply_.data[2] > 65535u) {
+        this->start_op_cleanup_(now, "ACK_INVALID");
+        return;
+      }
       this->scratch_config_.min_gate = static_cast<uint16_t>(this->cmd_reply_.data[0]);
       this->scratch_config_.max_gate = static_cast<uint16_t>(this->cmd_reply_.data[1]);
       this->scratch_config_.timeout = static_cast<uint16_t>(this->cmd_reply_.data[2]);
@@ -1558,6 +1668,11 @@ void LD2420Component::service_op_(uint32_t now) {
       this->op_tries_ = 0;
       break;
     case OpStep::kReadGate:
+      if (this->cmd_reply_.data_length != 2 || this->cmd_reply_.data[0] > 1000000000ul ||
+          this->cmd_reply_.data[1] > 1000000000ul) {
+        this->start_op_cleanup_(now, "ACK_INVALID");
+        return;
+      }
       this->scratch_config_.move_thresh[this->op_gate_idx_] = this->cmd_reply_.data[0];
       this->scratch_config_.still_thresh[this->op_gate_idx_] = this->cmd_reply_.data[1];
       if (this->op_gate_idx_ + 1 < TOTAL_GATES) {
@@ -1570,9 +1685,19 @@ void LD2420Component::service_op_(uint32_t now) {
         this->new_config = this->scratch_config_;
         this->params_loaded_ = true;
         this->params_read_ms_ = now;
-        if (this->op_kind_ == OpKind::kParamsSet && !this->compare_params_readback_()) {
-          this->start_op_cleanup_(now, "READBACK_MISMATCH");
-          return;
+        if (this->op_kind_ == OpKind::kParamsSet) {
+          if (this->op_write_partial_ && this->op_writes_acked_ > 0) {
+            this->start_op_cleanup_(now, "PARTIAL_WRITE");
+            return;
+          }
+          if (!this->compare_params_readback_()) {
+            const char *err =
+                (!this->readback_matches_baseline_() || (this->op_write_partial_ && this->op_writes_acked_ > 0))
+                    ? "PARTIAL_WRITE"
+                    : (this->op_write_ack_lost_ ? "ACK_TIMEOUT" : "READBACK_MISMATCH");
+            this->start_op_cleanup_(now, err);
+            return;
+          }
         }
         send_end();
         this->op_step_ = OpStep::kWaitEnd;
@@ -1643,8 +1768,12 @@ bool LD2420Component::mwcp_radar_start_op(const mwcp_host::RadarOpRequest &req, 
   this->op_kind_ = req.kind == mwcp_host::RadarOpKind::kParamsRead ? OpKind::kParamsRead : OpKind::kParamsSet;
   this->op_has_error_ = false;
   this->op_error_code_[0] = '\0';
+  this->op_writes_started_ = false;
+  this->op_writes_acked_ = 0;
+  this->op_write_ack_lost_ = false;
+  this->op_write_partial_ = false;
   this->op_result_ = mwcp_host::RadarOpPoll::kRunning;
-  this->scratch_config_ = this->current_config;
+  this->scratch_config_ = RegConfigT{};
 
   CmdFrameT f;
   f.header = CMD_FRAME_HEADER;
@@ -1680,9 +1809,11 @@ mwcp_host::RadarOpPoll LD2420Component::mwcp_radar_poll_op(uint32_t, char *stage
   return this->op_result_;
 }
 
-void LD2420Component::mwcp_on_session_end(uint32_t now_ms) {
+void LD2420Component::mwcp_on_session_end(uint32_t now_ms) { this->mwcp_radar_cancel_op(now_ms, "SESSION_ENDED"); }
+
+void LD2420Component::mwcp_radar_cancel_op(uint32_t now_ms, const char *reason) {
   if (this->op_step_ != OpStep::kIdle && this->op_step_ != OpStep::kWaitCleanup) {
-    this->start_op_cleanup_(now_ms, "SESSION_ENDED");
+    this->start_op_cleanup_(now_ms, reason ? reason : "SESSION_ENDED");
   }
 }
 

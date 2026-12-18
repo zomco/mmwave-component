@@ -226,6 +226,9 @@ struct Bridge {
     port.on_session_end = [](void *u, uint32_t ms) {
       static_cast<esphome::mmwave_host::MwcpRadar *>(u)->mwcp_on_session_end(ms);
     };
+    port.cancel_op = [](void *u, uint32_t ms, const char *reason) {
+      static_cast<esphome::mmwave_host::MwcpRadar *>(u)->mwcp_radar_cancel_op(ms, reason);
+    };
     port.revision = [](void *u) {
       return static_cast<esphome::mmwave_host::MwcpRadar *>(u)->mwcp_radar_op_revision();
     };
@@ -396,6 +399,7 @@ void test_ga_r4_01_ld2412_eng_and_failures() {
   now_ms += 100;
   radar.push_rx(ld2412_basic_frame());
   radar.loop();
+  radar.loop();
   std::string st_rev = br.call(sid, req, 0x0012, "{}");
   assert(st_rev.find("\"state\":\"reverted\"") != std::string::npos);
   assert(br.view.gate_n == 0 && !br.view.has_gate_move && !br.view.engineering_active);
@@ -436,9 +440,15 @@ void test_ga_r4_01_ld2412_eng_and_failures() {
   radar.loop();
   radar.loop();
   radar.loop();
+  now_ms += 100;
+  radar.push_rx(ld2412_basic_frame());
+  radar.loop();
+  radar.loop();
 
-  // Open new session and test NACK/timeout failures cleanly recover with 0xFE, plus LD2412 params read/set!
+  // Open new session and check eng off + test NACK/timeout failures cleanly recover with 0xFE, plus LD2412 params read/set!
   sid = br.open_session(req);
+  std::string st_off = br.call(sid, req, 0x0012, "{}");
+  assert(st_off.find("\"state\":\"off\"") != std::string::npos);
   std::string op_fail = br.call(
       sid, req, 0x0041,
       "{\"action_id\":\"radar.eng_mode\",\"op_id\":\"33333333-3333-4333-8333-333333333333\",\"params\":{\"enabled\":true},\"confirm\":null}");
@@ -517,11 +527,17 @@ void test_ga_r4_02_ld2410b_params_closed_loop() {
   assert(st.find("\"max_moving_gate\":8") != std::string::npos);
 
   // Write gate 3 with MISMATCH readback -> MUST FAIL READBACK_MISMATCH
+  r10.tx.clear();
   std::string wr_bad = br.call(
       sid, req, 0x0041,
       "{\"action_id\":\"radar.params_set\",\"op_id\":\"44444444-4444-4444-8444-444444444443\",\"params\":{\"gate\":3,\"move\":42,\"still\":55},\"confirm\":null}");
   assert(wr_bad.find("\"ok\":true") != std::string::npos);
   r10.push_rx(hilink_frame({0xFF, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00}));
+  r10.loop();
+  r10.loop();
+  assert(tx_has(r10.tx, hilink_frame({0x61, 0x00})));
+  r10.tx.clear();
+  r10.push_rx(hilink_frame(ack61));
   r10.loop();
   r10.loop();
   assert(tx_has(r10.tx, {0x64, 0x00, 0x00, 0x00, 0x03}));
@@ -545,6 +561,9 @@ void test_ga_r4_02_ld2410b_params_closed_loop() {
       "{\"action_id\":\"radar.params_set\",\"op_id\":\"44444444-4444-4444-8444-444444444444\",\"params\":{\"gate\":3,\"move\":42,\"still\":55},\"confirm\":null}");
   assert(wr_ok.find("\"ok\":true") != std::string::npos);
   r10.push_rx(hilink_frame({0xFF, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00}));
+  r10.loop();
+  r10.loop();
+  r10.push_rx(hilink_frame(ack61));
   r10.loop();
   r10.loop();
   r10.push_rx(hilink_frame({0x64, 0x01, 0x00, 0x00}));

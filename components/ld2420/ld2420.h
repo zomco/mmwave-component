@@ -108,6 +108,7 @@ class LD2420Component final : public Component, public uart::UARTDevice, public 
   mwcp_host::RadarOpPoll mwcp_radar_poll_op(uint32_t now_ms, char *stage, size_t stage_cap, char *err_code,
                                             size_t err_code_cap) override;
   void mwcp_on_session_end(uint32_t now_ms) override;
+  void mwcp_radar_cancel_op(uint32_t now_ms, const char *reason) override;
   uint32_t mwcp_radar_op_revision() const override { return this->op_rev_; }
   int mwcp_radar_format_status(uint32_t now_ms, char *out, size_t cap) const override;
   bool mwcp_radar_sync_thresholds(mwcp_host::RadarView *view) const override;
@@ -305,6 +306,7 @@ class LD2420Component final : public Component, public uart::UARTDevice, public 
     uint8_t command;
     uint8_t status;
     uint8_t length;
+    uint8_t data_length;
     volatile bool ack;
   };
 
@@ -406,6 +408,7 @@ class LD2420Component final : public Component, public uart::UARTDevice, public 
   mwcp_host::RadarOpPoll op_result_{mwcp_host::RadarOpPoll::kIdle};
   mwcp_host::RadarOpRequest op_req_{};
   RegConfigT expected_config_{};
+  RegConfigT baseline_config_{};
   RegConfigT scratch_config_{};
   uint8_t op_gate_idx_{0};
   uint32_t op_deadline_ms_{0};
@@ -413,6 +416,10 @@ class LD2420Component final : public Component, public uart::UARTDevice, public 
   bool op_ack_seen_{false};
   uint8_t op_ack_cmd_{0};
   bool op_ack_ok_{false};
+  bool op_writes_started_{false};
+  uint8_t op_writes_acked_{0};
+  bool op_write_ack_lost_{false};
+  bool op_write_partial_{false};
   bool op_has_error_{false};
   char op_error_code_[32]{};
   uint32_t op_rev_{0};
@@ -424,6 +431,8 @@ class LD2420Component final : public Component, public uart::UARTDevice, public 
   void send_op_write_min_max_();
   void send_op_write_gate_(uint8_t gate);
   void advance_op_write_or_verify_(uint32_t now);
+  bool check_params_conflict_() const;
+  bool readback_matches_baseline_() const;
   bool compare_params_readback_() const;
   void start_op_cleanup_(uint32_t now, const char *err_code);
   bool is_op_config_active_() const { return this->op_step_ != OpStep::kIdle; }

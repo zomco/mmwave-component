@@ -409,6 +409,11 @@ void MwcpHost::setup() {
     if (radar)
       radar->mwcp_on_session_end(now_ms);
   };
+  radar_port.cancel_op = [](void *user, uint32_t now_ms, const char *reason) {
+    auto *radar = static_cast<MwcpRadar *>(user);
+    if (radar)
+      radar->mwcp_radar_cancel_op(now_ms, reason);
+  };
   radar_port.revision = [](void *user) -> uint32_t {
     auto *radar = static_cast<MwcpRadar *>(user);
     return radar ? radar->mwcp_radar_op_revision() : 0;

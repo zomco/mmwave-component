@@ -324,11 +324,13 @@ void LD2411SComponent::process_packet_() {
   uint16_t dist_cm = this->rx_buffer_[3] | (this->rx_buffer_[4] << 8);
 
   uint32_t now_ms = millis();
-  const auto pos = Transform1D::transform(static_cast<float>(dist_cm), this->cal_);
   const bool detected = (type != 0x00);
-  const float range_cm = detected ? static_cast<float>(dist_cm) : 0.f;
+  const bool distance_known = detected && dist_cm > 0;
+  const auto pos = Transform1D::transform(static_cast<float>(dist_cm), this->cal_);
+  const float range_cm = distance_known ? static_cast<float>(dist_cm) : 0.f;
   const float speed = (type == 0x01) ? 999.f : 0.f;
-  this->areas_.update_bands(detected, pos.in_boundary, range_cm, speed, now_ms);
+  if (!detected || distance_known)
+    this->areas_.update_bands(distance_known, pos.in_boundary, range_cm, speed, now_ms);
   {
     mwcp_host::MwcpSample sample;
     sample.sample_ms = now_ms;
@@ -336,7 +338,7 @@ void LD2411SComponent::process_packet_() {
     sample.presence = type == 0x01 || type == 0x02;
     sample.has_motion = type <= 0x02;
     sample.motion_state = type <= 0x02 ? type : 0;
-    if (sample.presence) {
+    if (sample.presence && distance_known) {
       sample.has_distance = true;
       sample.distance_cm = dist_cm;
       sample.target_count = 1;
@@ -346,8 +348,12 @@ void LD2411SComponent::process_packet_() {
       slot.range_cm = dist_cm;
     }
     sample.has_enhanced = true;
-    sample.enhanced_presence = this->boundary_gates_presence_ ? (detected && pos.in_boundary) : detected;
-    mwcp_host::note_band_areas(sample, this->areas_);
+    sample.enhanced_presence =
+        (this->boundary_gates_presence_ && distance_known) ? (detected && pos.in_boundary) : detected;
+    if (!detected || distance_known)
+      mwcp_host::note_band_areas(sample, this->areas_);
+    else
+      mwcp_host::note_band_areas_unknown(sample, this->areas_);
     this->link_expired_sent_ = false;
     this->emit_mwcp_(sample);
   }
@@ -374,7 +380,7 @@ void LD2411SComponent::process_packet_() {
   }
 
   // 边界门控：距离门之外的目标默认不计入 presence
-  if (this->boundary_gates_presence_ && !pos.in_boundary) {
+  if (this->boundary_gates_presence_ && distance_known && !pos.in_boundary) {
     is_present = false;
     is_moving = false;
     is_micro = false;
@@ -397,7 +403,8 @@ void LD2411SComponent::process_packet_() {
     this->distance_sensor_->publish_state(dist_cm);
   }
 
-  this->publish_areas_();
+  if (!detected || distance_known)
+    this->publish_areas_();
 }
 
 void LD2411SComponent::publish_areas_() {

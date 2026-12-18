@@ -128,6 +128,14 @@ const char *job_error_message(const char *code) {
     return "Timed out waiting for radar ACK";
   if (strcmp(code, "READBACK_MISMATCH") == 0)
     return "Radar readback did not match written parameters";
+  if (strcmp(code, "REVISION_CONFLICT") == 0)
+    return "Radar parameter changed externally; re-read before saving";
+  if (strcmp(code, "PARTIAL_WRITE") == 0)
+    return "Radar write stopped partway; verify current device parameters";
+  if (strcmp(code, "VERIFY_READBACK_FAILED") == 0)
+    return "Post-write readback could not confirm radar parameters";
+  if (strcmp(code, "ACK_INVALID") == 0)
+    return "Radar returned an incomplete or malformed ACK payload";
   if (strcmp(code, "CONFIG_EXIT_FAILED") == 0)
     return "Failed to exit radar configuration mode";
   if (strcmp(code, "LINK_STALE") == 0)
@@ -563,7 +571,7 @@ const char *kActions[] = {
     "{\"action_id\":\"radar.params_read\",\"verification\":\"none\",\"confirm\":false,\"resource\":\"radar\","
     "\"deadline_ms\":5000}",
     "{\"action_id\":\"radar.params_set\",\"verification\":\"readback\",\"confirm\":false,\"resource\":\"radar\","
-    "\"deadline_ms\":6000}",
+    "\"deadline_ms\":10000}",
 };
 
 bool parse_u32_exact(const char *vs, size_t vn, uint32_t *out) {
@@ -631,6 +639,93 @@ struct RadarParamsParse {
   uint32_t single_still = 0;
   bool ok = true;
 };
+
+bool parse_radar_base_kv(const char *k, size_t kn, const char *v, size_t vn, void *user) {
+  auto *ctx = static_cast<RadarParamsParse *>(user);
+  auto set_err = [&](const char *field, const char *msg) {
+    ctx->ok = false;
+    if (ctx->err_field && ctx->err_field_cap > 0)
+      snprintf(ctx->err_field, ctx->err_field_cap, "%s", field);
+    if (ctx->err_msg && ctx->err_msg_cap > 0)
+      snprintf(ctx->err_msg, ctx->err_msg_cap, "%s", msg);
+  };
+  if (kn == 8 && memcmp(k, "min_gate", 8) == 0) {
+    uint32_t val = 0;
+    if (!parse_u32_exact(v, vn, &val) || val > 65535u) {
+      set_err("base", "Invalid integer");
+      return false;
+    }
+    ctx->req->has_base_min_gate = true;
+    ctx->req->base_min_gate = static_cast<uint16_t>(val);
+    return true;
+  }
+  if (kn == 8 && memcmp(k, "max_gate", 8) == 0) {
+    uint32_t val = 0;
+    if (!parse_u32_exact(v, vn, &val) || val > 65535u) {
+      set_err("base", "Invalid integer");
+      return false;
+    }
+    ctx->req->has_base_max_gate = true;
+    ctx->req->base_max_gate = static_cast<uint16_t>(val);
+    return true;
+  }
+  if (kn == 15 && memcmp(k, "max_moving_gate", 15) == 0) {
+    uint32_t val = 0;
+    if (!parse_u32_exact(v, vn, &val) || val > 65535u) {
+      set_err("base", "Invalid integer");
+      return false;
+    }
+    ctx->req->has_base_max_moving_gate = true;
+    ctx->req->base_max_moving_gate = static_cast<uint16_t>(val);
+    return true;
+  }
+  if (kn == 14 && memcmp(k, "max_still_gate", 14) == 0) {
+    uint32_t val = 0;
+    if (!parse_u32_exact(v, vn, &val) || val > 65535u) {
+      set_err("base", "Invalid integer");
+      return false;
+    }
+    ctx->req->has_base_max_still_gate = true;
+    ctx->req->base_max_still_gate = static_cast<uint16_t>(val);
+    return true;
+  }
+  if (kn == 19 && memcmp(k, "unmanned_duration_s", 19) == 0) {
+    uint32_t val = 0;
+    if (!parse_u32_exact(v, vn, &val)) {
+      set_err("base", "Invalid integer");
+      return false;
+    }
+    ctx->req->has_base_unmanned_duration_s = true;
+    ctx->req->base_unmanned_duration_s = val;
+    return true;
+  }
+  if (kn == 12 && memcmp(k, "out_polarity", 12) == 0) {
+    uint32_t val = 0;
+    if (!parse_u32_exact(v, vn, &val) || val > 255u) {
+      set_err("base", "Invalid integer");
+      return false;
+    }
+    ctx->req->has_base_out_polarity = true;
+    ctx->req->base_out_polarity = static_cast<uint8_t>(val);
+    return true;
+  }
+  if ((kn == 14 && memcmp(k, "move_threshold", 14) == 0) || (kn == 16 && memcmp(k, "move_sensitivity", 16) == 0)) {
+    if (!parse_gate_array(v, vn, &ctx->req->base_move_mask, ctx->req->base_move_val)) {
+      set_err("base", "Invalid gate threshold array");
+      return false;
+    }
+    return true;
+  }
+  if ((kn == 15 && memcmp(k, "still_threshold", 15) == 0) || (kn == 17 && memcmp(k, "still_sensitivity", 17) == 0)) {
+    if (!parse_gate_array(v, vn, &ctx->req->base_still_mask, ctx->req->base_still_val)) {
+      set_err("base", "Invalid gate threshold array");
+      return false;
+    }
+    return true;
+  }
+  set_err("base", "Unsupported radar base key");
+  return false;
+}
 
 bool parse_radar_param_kv(const char *k, size_t kn, const char *v, size_t vn, void *user) {
   auto *ctx = static_cast<RadarParamsParse *>(user);
@@ -763,6 +858,15 @@ bool parse_radar_param_kv(const char *k, size_t kn, const char *v, size_t vn, vo
     }
     ctx->has_single_still = true;
     ctx->single_still = val;
+    return true;
+  }
+  if (kn == 4 && memcmp(k, "base", 4) == 0) {
+    const char *bp = skip_ws(v, v + vn);
+    const char *be = v + vn;
+    if (bp + 4 <= be && memcmp(bp, "null", 4) == 0)
+      return true;
+    if (!walk_object(v, vn, parse_radar_base_kv, ctx) || !ctx->ok)
+      return false;
     return true;
   }
   set_err("params", "Unsupported radar parameter key");
@@ -2599,6 +2703,8 @@ void Service::poll(uint32_t now_ms) {
                                              : RadarOpPoll::kFailed;
         if (st == RadarOpPoll::kRunning && radar_deadline_ms_ != 0 &&
             static_cast<int32_t>(now_ms - radar_deadline_ms_) >= 0) {
+          if (radar_port_.cancel_op)
+            radar_port_.cancel_op(radar_port_.user, now_ms, "RADAR_TIMEOUT");
           st = RadarOpPoll::kFailed;
           snprintf(err_code, sizeof(err_code), "RADAR_TIMEOUT");
         }
@@ -3198,7 +3304,7 @@ bool Service::handle(uint32_t now_ms, uint32_t session, uint32_t request, uint16
         } else {
           kind = RadarOpKind::kParamsSet;
           need_cap = kRadarOpParamsSet;
-          deadline = 6000;
+          deadline = 10000;
         }
         const uint32_t op_caps = (have_radar_port_ && radar_port_.op_caps) ? radar_port_.op_caps(radar_port_.user) : 0;
         if ((op_caps & need_cap) == 0 || !radar_port_.start_op) {

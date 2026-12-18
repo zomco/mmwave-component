@@ -87,6 +87,7 @@ class LD2410CComponent : public Component, public uart::UARTDevice, public espho
   mwcp_host::RadarOpPoll mwcp_radar_poll_op(uint32_t now_ms, char *stage, size_t stage_cap, char *err_code,
                                             size_t err_code_cap) override;
   void mwcp_on_session_end(uint32_t now_ms) override;
+  void mwcp_radar_cancel_op(uint32_t now_ms, const char *reason) override;
   uint32_t mwcp_radar_op_revision() const override { return op_rev_; }
   int mwcp_radar_format_status(uint32_t now_ms, char *out, size_t cap) const override;
   bool mwcp_radar_sync_thresholds(mwcp_host::RadarView *view) const override;
@@ -306,9 +307,20 @@ class LD2410CComponent : public Component, public uart::UARTDevice, public espho
   uint16_t expected_unmanned_{5};
   std::array<uint8_t, TOTAL_GATES> expected_move_th_{};
   std::array<uint8_t, TOTAL_GATES> expected_still_th_{};
+  uint8_t baseline_max_move_{8};
+  uint8_t baseline_max_still_{8};
+  uint16_t baseline_unmanned_{5};
+  std::array<uint8_t, TOTAL_GATES> baseline_move_th_{};
+  std::array<uint8_t, TOTAL_GATES> baseline_still_th_{};
+  bool op_writes_started_{false};
+  uint8_t op_writes_acked_{0};
+  bool op_write_ack_lost_{false};
+  bool op_write_partial_{false};
   bool op_has_error_{false};
   char op_error_code_[32]{};
   uint32_t op_rev_{0};
+  bool check_params_conflict_() const;
+  bool readback_matches_baseline_() const;
   bool compare_params_readback_() const;
   void queue_params_set_writes_();
   void fail_op_(const char *code, uint32_t now);

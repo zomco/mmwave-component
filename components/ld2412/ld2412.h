@@ -62,6 +62,7 @@ class ld2412Component : public Component, public uart::UARTDevice, public esphom
   mwcp_host::RadarOpPoll mwcp_radar_poll_op(uint32_t now_ms, char *stage, size_t stage_cap, char *err_code,
                                             size_t err_code_cap) override;
   void mwcp_on_session_end(uint32_t now_ms) override;
+  void mwcp_radar_cancel_op(uint32_t now_ms, const char *reason) override;
   uint32_t mwcp_radar_op_revision() const override { return this->op_rev_; }
   int mwcp_radar_format_status(uint32_t now_ms, char *out, size_t cap) const override;
   bool mwcp_radar_sync_thresholds(mwcp_host::RadarView *view) const override;
@@ -212,6 +213,9 @@ class ld2412Component : public Component, public uart::UARTDevice, public esphom
   void start_op_cleanup_(uint32_t now, const char *err_code);
   void send_next_op_step_(uint32_t now);
   bool compare_params_readback_() const;
+  bool check_params_conflict_() const;
+  bool readback_matches_baseline_() const;
+  void launch_session_close_eng_(uint32_t now);
 
   void check_uart_stale_(uint32_t now);
 
@@ -277,7 +281,14 @@ class ld2412Component : public Component, public uart::UARTDevice, public esphom
   mwcp_host::RadarOpPoll op_result_{mwcp_host::RadarOpPoll::kIdle};
   mwcp_host::RadarOpRequest op_req_{};
   RadarParams expected_params_{};
+  RadarParams baseline_params_{};
   RadarParams scratch_params_{};
+  bool eng_may_be_active_{false};
+  bool pending_session_close_eng_{false};
+  bool op_writes_started_{false};
+  uint8_t op_writes_acked_{0};
+  bool op_write_ack_lost_{false};
+  bool op_write_partial_{false};
   uint32_t op_deadline_ms_{0};
   uint8_t op_tries_{0};
   bool op_ack_seen_{false};

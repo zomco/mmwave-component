@@ -108,6 +108,7 @@ class MwcpRadar {
     return mwcp_host::RadarOpPoll::kIdle;
   }
   virtual void mwcp_on_session_end(uint32_t) {}
+  virtual void mwcp_radar_cancel_op(uint32_t, const char *) {}
   virtual uint32_t mwcp_radar_op_revision() const { return 0; }
   virtual int mwcp_radar_format_status(uint32_t, char *, size_t) const { return 0; }
   virtual bool mwcp_radar_sync_thresholds(mwcp_host::RadarView *) const { return false; }

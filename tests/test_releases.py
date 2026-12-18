@@ -82,6 +82,7 @@ class _Factory1dStampMixin:
             f'tests/common/{self.MODEL}.yaml',
             'tests/common/_device.yaml',
             'tests/common/_areas_1d.yaml',
+            'tests/common/_range_host.yaml',
         ):
             dest = root / rel
             dest.parent.mkdir(parents=True, exist_ok=True)
@@ -1069,6 +1070,7 @@ class Ld2411sFactoryStampTest(unittest.TestCase):
             'tests/common/ld2411s.yaml',
             'tests/common/_device.yaml',
             'tests/common/_areas_1d.yaml',
+            'tests/common/_range_host.yaml',
         ):
             src = ROOT / rel
             if src.exists():
@@ -1173,6 +1175,7 @@ class Rd03eFactoryStampTest(unittest.TestCase):
             'tests/common/rd03e.yaml',
             'tests/common/_device.yaml',
             'tests/common/_areas_1d.yaml',
+            'tests/common/_range_host.yaml',
         ):
             src = ROOT / rel
             dst = root / rel
@@ -1290,6 +1293,7 @@ class Ld2412FactoryStampTest(unittest.TestCase):
             'tests/common/ld2412.yaml',
             'tests/common/_device.yaml',
             'tests/common/_areas_1d.yaml',
+            'tests/common/_range_host.yaml',
         ):
             src = ROOT / rel
             dst = root / rel
