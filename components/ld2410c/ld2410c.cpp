@@ -695,6 +695,14 @@ void LD2410CComponent::handle_periodic_data_() {
         sample.gate_still[i] = this->buffer_data_[28 + i];
       }
     }
+    if (this->sensitivity_known_) {
+      sample.has_gate_threshold = true;
+      sample.threshold_n = TOTAL_GATES;
+      for (uint8_t i = 0; i < TOTAL_GATES; i++) {
+        sample.gate_move_th[i] = this->move_sensitivity_[i];
+        sample.gate_still_th[i] = this->still_sensitivity_[i];
+      }
+    }
     mwcp_host::note_band_areas(sample, this->areas_);
     this->emit_mwcp_(sample);
   }

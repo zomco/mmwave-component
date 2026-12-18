@@ -107,6 +107,10 @@ struct RadarView {
   uint8_t gate_n = 0;
   uint8_t gate_move[16]{};
   uint8_t gate_still[16]{};
+  bool has_gate_threshold = false;
+  uint8_t threshold_n = 0;
+  uint8_t gate_move_th[16]{};
+  uint8_t gate_still_th[16]{};
   int target_n = 0;
   RadarTarget targets[kRadarTargetCap]{};
 };
@@ -156,6 +160,10 @@ struct MwcpSample {
   uint8_t gate_n = 0;
   uint8_t gate_move[16]{};
   uint8_t gate_still[16]{};
+  bool has_gate_threshold = false;
+  uint8_t threshold_n = 0;
+  uint8_t gate_move_th[16]{};
+  uint8_t gate_still_th[16]{};
   // Nonzero selects the historical R60 kind path. Zero uses one same-frame sample.
   uint8_t r60_kind = 0;
   int16_t r60_local_x = 0;
@@ -246,10 +254,18 @@ inline void apply_frame(RadarView &view, const MwcpSample &sample) {
     view.enhanced_presence = sample.enhanced_presence;
   }
   view.gate_n = sample.gate_n;
+  view.has_gate_threshold = sample.has_gate_threshold;
+  view.threshold_n = sample.threshold_n;
   if (sample.gate_n > 0 && sample.gate_n <= 16) {
     for (uint8_t i = 0; i < sample.gate_n; i++) {
       view.gate_move[i] = sample.gate_move[i];
       view.gate_still[i] = sample.gate_still[i];
+    }
+  }
+  if (sample.has_gate_threshold && sample.threshold_n > 0 && sample.threshold_n <= 16) {
+    for (uint8_t i = 0; i < sample.threshold_n; i++) {
+      view.gate_move_th[i] = sample.gate_move_th[i];
+      view.gate_still_th[i] = sample.gate_still_th[i];
     }
   }
   if (sample.has_presence) {

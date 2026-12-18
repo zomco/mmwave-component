@@ -2303,23 +2303,32 @@ void Service::poll(uint32_t now_ms) {
       add_metric("motion.moving_energy", true, false, radar_->moving_energy, radar_->energy_ms, true);
     if (!legacy_caps && radar_->has_still_energy)
       add_metric("motion.still_energy", true, false, radar_->still_energy, radar_->energy_ms, true);
-    static char gates[240];
+    static char gates[520];
     gates[0] = 0;
-    if (radar_->gate_n > 0 && radar_->gate_n <= 16) {
+    if ((radar_->gate_n > 0 && radar_->gate_n <= 16) || (radar_->has_gate_threshold && radar_->threshold_n > 0 && radar_->threshold_n <= 16)) {
       char move[96];
       char still[96];
-      move[0] = 0;
-      still[0] = 0;
-      for (uint8_t i = 0; i < radar_->gate_n; i++) {
+      char move_th[96];
+      char still_th[96];
+      move[0] = still[0] = move_th[0] = still_th[0] = 0;
+      auto append = [](char *dest, size_t cap, unsigned value) {
         char one[8];
-        snprintf(one, sizeof(one), "%s%u", move[0] ? "," : "", radar_->gate_move[i]);
-        if (strlen(move) + strlen(one) < sizeof(move))
-          strcat(move, one);
-        snprintf(one, sizeof(one), "%s%u", still[0] ? "," : "", radar_->gate_still[i]);
-        if (strlen(still) + strlen(one) < sizeof(still))
-          strcat(still, one);
+        snprintf(one, sizeof(one), "%s%u", dest[0] ? "," : "", value);
+        if (strlen(dest) + strlen(one) < cap)
+          strcat(dest, one);
+      };
+      for (uint8_t i = 0; i < radar_->gate_n && i < 16; i++) {
+        append(move, sizeof(move), radar_->gate_move[i]);
+        append(still, sizeof(still), radar_->gate_still[i]);
       }
-      snprintf(gates, sizeof(gates), ",\"gates\":{\"move\":[%s],\"still\":[%s]}", move, still);
+      if (radar_->has_gate_threshold) {
+        for (uint8_t i = 0; i < radar_->threshold_n && i < 16; i++) {
+          append(move_th, sizeof(move_th), radar_->gate_move_th[i]);
+          append(still_th, sizeof(still_th), radar_->gate_still_th[i]);
+        }
+      }
+      snprintf(gates, sizeof(gates), ",\"gates\":{\"move\":[%s],\"still\":[%s],\"move_threshold\":[%s],\"still_threshold\":[%s]}",
+               move, still, move_th, still_th);
     }
     int body_wr = -1;
     if (radar_->target_n > 0) {
