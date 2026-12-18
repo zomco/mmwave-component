@@ -445,24 +445,6 @@ void RD03EComponent::handle_data_frame_() {
   }
 
   const uint32_t now_ms = millis();
-  {
-    mwcp_host::MwcpSample sample;
-    sample.sample_ms = now_ms;
-    sample.has_presence = true;
-    sample.presence = status != 0;
-    sample.has_motion = true;
-    sample.motion_state = status;
-    if (status != 0) {
-      sample.has_distance = true;
-      sample.distance_cm = distance_cm;
-      sample.target_count = 1;
-      auto &slot = sample.targets[0];
-      slot.slot = 0;
-      slot.range = true;
-      slot.range_cm = distance_cm;
-    }
-    this->emit_mwcp_(sample);
-  }
   // Track EVERY received frame before the 1 Hz publication throttle. Otherwise
   // a single empty frame at the sampling instant hides the detections between
   // publications. Retain a detection/range only for a bounded dropout window.
@@ -484,6 +466,32 @@ void RD03EComponent::handle_data_frame_() {
     last_target_status_ = 0;
     last_target_distance_ = 0;
     distance_cm = 0;
+  }
+  {
+    const bool present_now = status != 0;
+    bool in_boundary_now = false;
+    if (present_now && distance_cm > 0)
+      in_boundary_now = apply(static_cast<float>(distance_cm), cal_).in_boundary;
+    const float range_cm = present_now ? static_cast<float>(distance_cm) : 0.f;
+    const float speed = (status == 0x01) ? 999.f : 0.f;
+    this->areas_.update_bands(present_now, in_boundary_now, range_cm, speed, now_ms);
+    mwcp_host::MwcpSample sample;
+    sample.sample_ms = now_ms;
+    sample.has_presence = true;
+    sample.presence = present_now;
+    sample.has_motion = true;
+    sample.motion_state = status;
+    if (present_now && distance_cm > 0) {
+      sample.has_distance = true;
+      sample.distance_cm = distance_cm;
+      sample.target_count = 1;
+      auto &slot = sample.targets[0];
+      slot.slot = 0;
+      slot.range = true;
+      slot.range_cm = distance_cm;
+    }
+    mwcp_host::note_areas(sample, this->areas_);
+    this->emit_mwcp_(sample);
   }
 
   if (now_ms - this->last_publish_ms_ < 1000)
@@ -526,9 +534,6 @@ void RD03EComponent::handle_data_frame_() {
   if (presence_sensor_)
     presence_sensor_->publish_state(gated);
 
-  const float range_cm = present ? static_cast<float>(distance_cm) : 0.f;
-  const float speed = (status == 0x01) ? 999.f : 0.f;
-  this->areas_.update_bands(present, in_boundary, range_cm, speed, millis());
   this->publish_areas_();
 
   ESP_LOGD(TAG, "Status: %u  Distance: %u cm (raw status=%u distance=%u cm)", status, distance_cm, data_status_,

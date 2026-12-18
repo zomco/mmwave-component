@@ -267,8 +267,8 @@ def validate_bundle(meta, bundle_path):
         # bool is a subclass of int; reject 0/1 and strings explicitly.
         if type(tested) is not bool or not isinstance(evidence, str):
             raise ValueError("Stable hardwareTested must be a boolean and evidence a string")
-        if tested and not evidence.strip():
-            raise ValueError("hardwareTested requires evidence")
+        if tested:
+            raise ValueError("Stable hardware qualification is not enabled")
     if meta["channel"] == "beta":
         if channel(meta.get("binaryVersion")) != "alpha" or meta.get("promotedFrom") != meta["binaryVersion"]:
             raise ValueError("Beta can only promote an Alpha binary")
@@ -289,18 +289,25 @@ def validate_bundle(meta, bundle_path):
         if not meta["firmware"]:
             raise ValueError("Empty firmware release")
         seen = set()
+        _, boards = catalog()
+        legal_boards = {board["id"] for board in boards if board.get("chipFamily") == "ESP32-C3"}
         for target in meta["firmware"]:
             folder = f"{target['radarId']}-ESP32-C3"
             safe_path(folder)
-            if target["radarId"] in seen or target["chipFamily"] != "ESP32-C3" or not target["boardIds"]:
+            if target["radarId"] in seen or target["chipFamily"] != "ESP32-C3" or not target["boardIds"] or any(board not in legal_boards for board in target["boardIds"]):
                 raise ValueError("Invalid firmware target")
+            if target["radarId"] not in PUBLIC_IDS and meta["channel"] == "stable":
+                raise ValueError("Stable contains a model outside the public set")
             seen.add(target["radarId"])
-        if meta["channel"] == "stable" and set(seen) != set(PUBLIC_IDS):
-            raise ValueError("A Stable release must contain exactly the public eleven models")
             key = f"{folder}/manifest.json"
-            if target["manifest"] != f"firmware/{meta['version']}/{key}" or target["manifestSha256"] != meta["files"][key]:
+            if target["manifest"] != f"firmware/{meta['version']}/{key}" or target["manifestSha256"] != meta["files"].get(key):
                 raise ValueError("Manifest path/checksum mismatch")
+            if not target["manifest"].startswith(f"firmware/{meta['version']}/{target['radarId']}-ESP32-C3/"):
+                raise ValueError("Manifest path does not belong to the target model")
             manifest = json.loads(bundle.read(key))
+            declared = manifest.get("name")
+            if isinstance(declared, str) and declared.startswith("mmwave.") and declared != f"mmwave.{target['radarId']}":
+                raise ValueError("Manifest identity does not match the target model")
             if manifest["version"] != meta["binaryVersion"] or len(manifest.get("builds", [])) != 1 or manifest["builds"][0]["chipFamily"] != "ESP32-C3":
                 raise ValueError("Manifest version/chip mismatch")
             if not manifest["builds"][0].get("parts") or not manifest["builds"][0].get("ota"):
@@ -308,7 +315,9 @@ def validate_bundle(meta, bundle_path):
             for rel in referenced_files(manifest):
                 if f"{folder}/{rel}" not in names:
                     raise ValueError("Missing firmware part")
-            checked_manifest_files(manifest, lambda rel: bundle.read(f"{folder}/{rel}"))
+            checked_manifest_files(manifest, lambda rel, folder=folder: bundle.read(f"{folder}/{rel}"))
+        if meta["channel"] == "stable" and set(seen) != set(PUBLIC_IDS):
+            raise ValueError("A Stable release must contain exactly the public eleven models")
     return meta
 
 

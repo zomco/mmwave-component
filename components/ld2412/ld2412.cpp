@@ -593,12 +593,15 @@ void ld2412Component::handle_periodic_data_(size_t frame_len) {
       slot.range = true;
       slot.range_cm = detection_distance;
     }
+    const bool located = presence && distance_known;
+    const float range_cm = located ? static_cast<float>(detection_distance) : 0.f;
+    // The stand-in speed is only an input to the area filter. It is not a
+    // measured radial speed and must not be copied onto the sample.
+    const float speed = (target_state == 0x01) ? 999.f : 0.f;
+    this->areas_.update_bands(located, in_boundary, range_cm, speed, millis());
+    mwcp_host::note_areas(sample, this->areas_);
     this->emit_mwcp_(sample);
   }
-  const bool located = presence && distance_known;
-  const float range_cm = located ? static_cast<float>(detection_distance) : 0.f;
-  const float speed = (target_state == 0x01) ? 999.f : 0.f;
-  this->areas_.update_bands(located, in_boundary, range_cm, speed, millis());
   this->publish_areas_();
 }
 

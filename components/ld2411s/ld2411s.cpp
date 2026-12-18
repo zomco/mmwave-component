@@ -317,6 +317,11 @@ void LD2411SComponent::process_packet_() {
   uint16_t dist_cm = this->rx_buffer_[3] | (this->rx_buffer_[4] << 8);
 
   uint32_t now_ms = millis();
+  const auto pos = Transform1D::transform(static_cast<float>(dist_cm), this->cal_);
+  const bool detected = (type != 0x00);
+  const float range_cm = detected ? static_cast<float>(dist_cm) : 0.f;
+  const float speed = (type == 0x01) ? 999.f : 0.f;
+  this->areas_.update_bands(detected, pos.in_boundary, range_cm, speed, now_ms);
   {
     mwcp_host::MwcpSample sample;
     sample.sample_ms = now_ms;
@@ -333,6 +338,7 @@ void LD2411SComponent::process_packet_() {
       slot.range = true;
       slot.range_cm = dist_cm;
     }
+    mwcp_host::note_areas(sample, this->areas_);
     this->emit_mwcp_(sample);
   }
   if (now_ms - this->last_publish_ms_ < 1000) {
@@ -343,9 +349,6 @@ void LD2411SComponent::process_packet_() {
   bool is_present = (type != 0x00);
   bool is_moving = (type == 0x01);
   bool is_micro = (type == 0x02);
-
-  // 坐标变换（1-D：沿雷达正前方投射）+ 距离门边界过滤
-  const auto pos = Transform1D::transform(static_cast<float>(dist_cm), this->cal_);
 
   if (this->room_x_ != nullptr)
     this->room_x_->publish_state(is_present ? pos.room_x : NAN);
@@ -384,10 +387,6 @@ void LD2411SComponent::process_packet_() {
     this->distance_sensor_->publish_state(dist_cm);
   }
 
-  const bool detected = (type != 0x00);
-  const float range_cm = detected ? static_cast<float>(dist_cm) : 0.f;
-  const float speed = (type == 0x01) ? 999.f : 0.f;
-  this->areas_.update_bands(detected, pos.in_boundary, range_cm, speed, millis());
   this->publish_areas_();
 }
 

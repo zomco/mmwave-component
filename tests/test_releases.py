@@ -490,6 +490,31 @@ class ReleaseTests(unittest.TestCase):
         self.assertIs(meta['hardwareTested'], False)
         self.assertEqual(meta['hardwareTestEvidence'], '')
         r.validate_bundle(meta, dest / 'firmware-bundle.zip')
+        bundle = dest / 'firmware-bundle.zip'
+        zero = r.json.loads(r.json.dumps(meta))
+        zero['firmware'][0]['manifestSha256'] = '0' * 64
+        with self.assertRaises(ValueError):
+            r.validate_bundle(zero, bundle)
+        missing = r.json.loads(r.json.dumps(meta))
+        missing['firmware'][0]['manifest'] = missing['firmware'][0]['manifest'].replace('manifest.json', 'missing.json')
+        with self.assertRaises(ValueError):
+            r.validate_bundle(missing, bundle)
+        wrong_board = r.json.loads(r.json.dumps(meta))
+        wrong_board['firmware'][0]['boardIds'] = ['not-a-board']
+        with self.assertRaises(ValueError):
+            r.validate_bundle(wrong_board, bundle)
+        crossed = r.json.loads(r.json.dumps(meta))
+        r60 = next(item for item in crossed['firmware'] if item['radarId'] == 'r60abd1')
+        other = next(item for item in crossed['firmware'] if item['radarId'] == 'ld2450')
+        r60['manifest'] = other['manifest']
+        r60['manifestSha256'] = other['manifestSha256']
+        with self.assertRaises(ValueError):
+            r.validate_bundle(crossed, bundle)
+        claimed = r.json.loads(r.json.dumps(meta))
+        claimed['hardwareTested'] = True
+        claimed['hardwareTestEvidence'] = 'fixture'
+        with self.assertRaises(ValueError):
+            r.validate_bundle(claimed, bundle)
 
     def test_package_checks_factory_and_ota(self):
         dest = self.package()

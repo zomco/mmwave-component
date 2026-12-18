@@ -694,12 +694,12 @@ void LD2410BComponent::handle_periodic_data_() {
       slot.range = true;
       slot.range_cm = detection_distance;
     }
+    const float range_cm = detected ? static_cast<float>(detection_distance) : 0.f;
+    const float speed = (target_state == 0x01) ? 999.f : 0.f;
+    this->areas_.update_bands(detected, in_boundary, range_cm, speed, millis());
+    mwcp_host::note_areas(sample, this->areas_);
     this->emit_mwcp_(sample);
   }
-
-  const float range_cm = detected ? static_cast<float>(detection_distance) : 0.f;
-  const float speed = (target_state == 0x01) ? 999.f : 0.f;
-  this->areas_.update_bands(detected, in_boundary, range_cm, speed, millis());
   this->publish_areas_();
 }
 

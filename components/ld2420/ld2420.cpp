@@ -537,6 +537,9 @@ void LD2420Component::handle_energy_mode_(uint8_t *buffer, int len) {
     this->last_presence_ms_ = App.get_loop_component_start_time();
   }
   {
+    const auto area_pos = this->transform_1d(this->distance_);
+    const float range_cm = this->presence_ ? static_cast<float>(this->distance_) : 0.f;
+    this->areas_.update_bands(this->presence_, area_pos.in_boundary, range_cm, 0.f, millis());
     mwcp_host::MwcpSample sample;
     sample.sample_ms = millis();
     sample.has_presence = true;
@@ -550,6 +553,7 @@ void LD2420Component::handle_energy_mode_(uint8_t *buffer, int len) {
       slot.range = true;
       slot.range_cm = sample.distance_cm;
     }
+    mwcp_host::note_areas(sample, this->areas_);
     this->emit_mwcp_(sample);
   }
 
@@ -588,8 +592,6 @@ void LD2420Component::handle_energy_mode_(uint8_t *buffer, int len) {
   if (this->in_boundary_sensor_)
     this->in_boundary_sensor_->publish_state(t1d.in_boundary);
 
-  const float range_cm = this->presence_ ? static_cast<float>(this->distance_) : 0.f;
-  this->areas_.update_bands(this->presence_, t1d.in_boundary, range_cm, 0.f, millis());
   this->publish_areas_();
 
   if (this->current_operating_mode == OP_CALIBRATE_MODE) {
@@ -633,6 +635,9 @@ void LD2420Component::handle_simple_mode_(const uint8_t *inbuf, int len) {
     this->last_presence_ms_ = App.get_loop_component_start_time();
   }
   {
+    const auto area_pos = this->transform_1d(this->distance_);
+    const float range_cm = this->presence_ ? static_cast<float>(this->distance_) : 0.f;
+    this->areas_.update_bands(this->presence_, area_pos.in_boundary, range_cm, 0.f, millis());
     mwcp_host::MwcpSample sample;
     sample.sample_ms = millis();
     sample.has_presence = true;
@@ -646,6 +651,7 @@ void LD2420Component::handle_simple_mode_(const uint8_t *inbuf, int len) {
       slot.range = true;
       slot.range_cm = sample.distance_cm;
     }
+    mwcp_host::note_areas(sample, this->areas_);
     this->emit_mwcp_(sample);
   }
 
@@ -682,8 +688,6 @@ void LD2420Component::handle_simple_mode_(const uint8_t *inbuf, int len) {
     if (this->in_boundary_sensor_)
       this->in_boundary_sensor_->publish_state(t1d.in_boundary);
 
-    const float range_cm = this->presence_ ? static_cast<float>(this->distance_) : 0.f;
-    this->areas_.update_bands(this->presence_, t1d.in_boundary, range_cm, 0.f, millis());
     this->publish_areas_();
   }
 }

@@ -405,6 +405,7 @@ void LD2450Component::dispatch_data_frame_() {
     }
     sample.target_count = count;
     sample.presence = any_active;
+    mwcp_host::note_areas(sample, areas_);
     emit_mwcp_(sample);
   }
 

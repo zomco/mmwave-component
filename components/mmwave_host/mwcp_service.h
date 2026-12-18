@@ -140,6 +140,8 @@ struct MwcpSample {
   uint16_t still_energy = 0;
   int target_count = 0;
   MwcpTarget targets[kRadarTargetCap]{};
+  bool has_areas = false;
+  uint8_t area_bits = 0;
   // Nonzero selects the historical R60 kind path. Zero uses one same-frame sample.
   uint8_t r60_kind = 0;
   int16_t r60_local_x = 0;
@@ -151,6 +153,18 @@ struct MwcpSample {
 };
 
 typedef void (*MwcpObserver)(const MwcpSample &sample, void *user);
+
+template <typename Areas>
+inline void note_areas(MwcpSample &sample, const Areas &areas) {
+  sample.has_areas = true;
+  uint8_t bits = 0;
+  constexpr uint8_t limit = Areas::kAreas < 8 ? Areas::kAreas : 8;
+  for (uint8_t i = 0; i < limit; i++) {
+    if (areas.occupied(i))
+      bits = static_cast<uint8_t>(bits | (1u << i));
+  }
+  sample.area_bits = bits;
+}
 
 inline void apply_frame(RadarView &view, const MwcpSample &sample) {
   if (sample.link_expired) {
@@ -190,6 +204,11 @@ inline void apply_frame(RadarView &view, const MwcpSample &sample) {
   if (sample.has_still_energy) {
     view.still_energy = sample.still_energy;
     view.energy_ms = sample.sample_ms;
+  }
+  if (sample.has_areas) {
+    view.has_areas = true;
+    view.area_bits = sample.area_bits;
+    view.area_ms = sample.sample_ms;
   }
   if (sample.has_presence) {
     view.has_presence = true;
