@@ -642,7 +642,7 @@ const char *Service::catalog_item(uint16_t code, int index) const {
     case 10:
       snprintf(buf, sizeof(buf),
                "{\"kind\":\"feature\",\"id\":\"areas.occupancy\",\"supported\":%s,\"max_targets\":%d}",
-               yn(on(MWCP_CAP_AREAS)), mt);
+               yn(on(MWCP_CAP_AREAS) || on(MWCP_CAP_RANGE_CONFIG)), mt);
       break;
     case 11:
     case 12:
@@ -2294,11 +2294,33 @@ void Service::poll(uint32_t now_ms) {
                true);
     add_metric("body.movement", radar_->has_body, bit_off(MWCP_CAP_BODY), radar_->body, radar_->body_ms, true);
     add_metric("sleep.state", radar_->has_sleep, bit_off(MWCP_CAP_SLEEP), radar_->sleep_code, radar_->sleep_ms, true);
-    add_metric("areas.occupancy", radar_->has_areas, bit_off(MWCP_CAP_AREAS), radar_->area_bits, radar_->area_ms, true);
+    const bool area_read = legacy_caps || (id_.features & (MWCP_CAP_AREAS | MWCP_CAP_RANGE_CONFIG)) != 0;
+    add_metric("areas.occupancy", radar_->has_areas, !area_read, radar_->area_bits, radar_->area_ms, true);
+    add_metric("areas.configured", radar_->has_area_ready, !area_read, radar_->area_ready, radar_->area_ms, true);
+    add_metric("presence.enhanced", radar_->has_enhanced, !area_read, radar_->enhanced_presence ? 1 : 0, radar_->presence_ms,
+               true);
     if (!legacy_caps && radar_->has_moving_energy)
       add_metric("motion.moving_energy", true, false, radar_->moving_energy, radar_->energy_ms, true);
     if (!legacy_caps && radar_->has_still_energy)
       add_metric("motion.still_energy", true, false, radar_->still_energy, radar_->energy_ms, true);
+    static char gates[240];
+    gates[0] = 0;
+    if (radar_->gate_n > 0 && radar_->gate_n <= 16) {
+      char move[96];
+      char still[96];
+      move[0] = 0;
+      still[0] = 0;
+      for (uint8_t i = 0; i < radar_->gate_n; i++) {
+        char one[8];
+        snprintf(one, sizeof(one), "%s%u", move[0] ? "," : "", radar_->gate_move[i]);
+        if (strlen(move) + strlen(one) < sizeof(move))
+          strcat(move, one);
+        snprintf(one, sizeof(one), "%s%u", still[0] ? "," : "", radar_->gate_still[i]);
+        if (strlen(still) + strlen(one) < sizeof(still))
+          strcat(still, one);
+      }
+      snprintf(gates, sizeof(gates), ",\"gates\":{\"move\":[%s],\"still\":[%s]}", move, still);
+    }
     int body_wr = -1;
     if (radar_->target_n > 0) {
       static char targets[1700];
@@ -2344,20 +2366,20 @@ void Service::poll(uint32_t now_ms) {
         body_wr = snprintf(
             body, sizeof(body),
             "{\"source_seq\":%lu,\"sent_ms\":%lu,\"origin\":\"hardware\",\"presence\":{\"value\":%s,\"quality\":\"%s\","
-            "\"sample_ms\":%s},\"targets_quality\":\"%s\",\"targets_ms\":%lu,\"targets\":[%s],\"metrics\":{%s}}",
+            "\"sample_ms\":%s},\"targets_quality\":\"%s\",\"targets_ms\":%lu,\"targets\":[%s],\"metrics\":{%s}%s}",
             static_cast<unsigned long>(radar_->source_seq), static_cast<unsigned long>(now_ms), presence_value,
             known_presence ? "valid" : presence_q, known_presence ? sample : "null", stale ? "stale" : "valid",
-            static_cast<unsigned long>(radar_->position_ms), targets, metrics);
+            static_cast<unsigned long>(radar_->position_ms), targets, metrics, gates);
       }
     } else if (!present || !radar_->has_xy) {
       body_wr = snprintf(
           body, sizeof(body),
           "{\"source_seq\":%lu,\"sent_ms\":%lu,\"origin\":\"hardware\",\"presence\":{\"value\":%s,\"quality\":\"%"
           "s\",\"sample_ms\":%s},"
-          "\"targets_quality\":\"%s\",\"targets_ms\":%s,\"targets\":%s,\"metrics\":{%s}}",
+          "\"targets_quality\":\"%s\",\"targets_ms\":%s,\"targets\":%s,\"metrics\":{%s}%s}",
           static_cast<unsigned long>(radar_->source_seq), static_cast<unsigned long>(now_ms), presence_value,
           presence_q, known_presence ? "0" : "null", targets_q, present && radar_->has_xy ? "0" : "null",
-          present ? "[]" : "null", metrics);
+          present ? "[]" : "null", metrics, gates);
       if (known_presence) {
         char sample[16];
         snprintf(sample, sizeof(sample), "%lu", static_cast<unsigned long>(radar_->presence_ms));
@@ -2365,9 +2387,9 @@ void Service::poll(uint32_t now_ms) {
             body, sizeof(body),
             "{\"source_seq\":%lu,\"sent_ms\":%lu,\"origin\":\"hardware\",\"presence\":{\"value\":%s,\"quality\":"
             "\"valid\",\"sample_ms\":%s},"
-            "\"targets_quality\":\"%s\",\"targets_ms\":null,\"targets\":%s,\"metrics\":{%s}}",
+            "\"targets_quality\":\"%s\",\"targets_ms\":null,\"targets\":%s,\"metrics\":{%s}%s}",
             static_cast<unsigned long>(radar_->source_seq), static_cast<unsigned long>(now_ms),
-            radar_->presence ? "true" : "false", sample, targets_q, present ? "[]" : "null", metrics);
+            radar_->presence ? "true" : "false", sample, targets_q, present ? "[]" : "null", metrics, gates);
       }
     } else {
       const char *boundary = radar_->in_boundary ? "inside" : "outside";
@@ -2377,11 +2399,11 @@ void Service::poll(uint32_t now_ms) {
           "\"valid\",\"sample_ms\":%lu},"
           "\"targets_quality\":\"%s\",\"targets_ms\":%lu,\"targets\":[{\"id\":\"t0\",\"local_cm\":[%d,%d],\"room_cm\":["
           "%.1f,%.1f],"
-          "\"position_quality\":\"%s\",\"position_ms\":%lu,\"boundary\":\"%s\",\"speed_cm_s\":null}],\"metrics\":{%s}}",
+          "\"position_quality\":\"%s\",\"position_ms\":%lu,\"boundary\":\"%s\",\"speed_cm_s\":null}],\"metrics\":{%s}%s}",
           static_cast<unsigned long>(radar_->source_seq), static_cast<unsigned long>(now_ms),
           static_cast<unsigned long>(radar_->presence_ms), pos_q, static_cast<unsigned long>(radar_->position_ms),
           radar_->local_x, radar_->local_y, static_cast<double>(radar_->room_x), static_cast<double>(radar_->room_y),
-          pos_q, static_cast<unsigned long>(radar_->position_ms), boundary, metrics);
+          pos_q, static_cast<unsigned long>(radar_->position_ms), boundary, metrics, gates);
     }
     if (body_wr < 0 || static_cast<size_t>(body_wr) >= sizeof(body)) {
       radar_->errors++;

@@ -306,8 +306,15 @@ def validate_bundle(meta, bundle_path):
                 raise ValueError("Manifest path does not belong to the target model")
             manifest = json.loads(bundle.read(key))
             declared = manifest.get("name")
-            if isinstance(declared, str) and declared.startswith("mmwave.") and declared != f"mmwave.{target['radarId']}":
-                raise ValueError("Manifest identity does not match the target model")
+            if isinstance(declared, str):
+                foreign = set()
+                for other in PUBLIC_IDS:
+                    if other == target["radarId"]:
+                        continue
+                    foreign.update({f"mmwave.{other}", other, f"mmwave-radar.{other}"})
+                own_project = declared in {f"mmwave.{target['radarId']}", target["radarId"], f"mmwave-radar.{target['radarId']}"}
+                if declared in foreign or (declared.startswith("mmwave.") and not own_project) or (declared.startswith("mmwave-radar.") and not own_project):
+                    raise ValueError("Manifest identity does not match the target model")
             if manifest["version"] != meta["binaryVersion"] or len(manifest.get("builds", [])) != 1 or manifest["builds"][0]["chipFamily"] != "ESP32-C3":
                 raise ValueError("Manifest version/chip mismatch")
             if not manifest["builds"][0].get("parts") or not manifest["builds"][0].get("ota"):

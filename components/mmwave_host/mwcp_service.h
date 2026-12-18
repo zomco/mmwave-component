@@ -99,7 +99,14 @@ struct RadarView {
   uint32_t sleep_ms = 0;
   bool has_areas = false;
   uint8_t area_bits = 0;
+  bool has_area_ready = false;
+  uint8_t area_ready = 0;
   uint32_t area_ms = 0;
+  bool has_enhanced = false;
+  bool enhanced_presence = false;
+  uint8_t gate_n = 0;
+  uint8_t gate_move[16]{};
+  uint8_t gate_still[16]{};
   int target_n = 0;
   RadarTarget targets[kRadarTargetCap]{};
 };
@@ -142,6 +149,13 @@ struct MwcpSample {
   MwcpTarget targets[kRadarTargetCap]{};
   bool has_areas = false;
   uint8_t area_bits = 0;
+  bool has_area_ready = false;
+  uint8_t area_ready = 0;
+  bool has_enhanced = false;
+  bool enhanced_presence = false;
+  uint8_t gate_n = 0;
+  uint8_t gate_move[16]{};
+  uint8_t gate_still[16]{};
   // Nonzero selects the historical R60 kind path. Zero uses one same-frame sample.
   uint8_t r60_kind = 0;
   int16_t r60_local_x = 0;
@@ -164,6 +178,21 @@ inline void note_areas(MwcpSample &sample, const Areas &areas) {
       bits = static_cast<uint8_t>(bits | (1u << i));
   }
   sample.area_bits = bits;
+  sample.has_area_ready = true;
+  uint8_t ready = 0;
+  for (uint8_t i = 0; i < limit; i++) {
+    if (areas.defined(i))
+      ready = static_cast<uint8_t>(ready | (1u << i));
+  }
+  sample.area_ready = ready;
+}
+
+// Near and far radial bands are the two configured 1D slots. The third polygon
+// slot is not a band and must not be reported as an empty area.
+template <typename Areas>
+inline void note_band_areas(MwcpSample &sample, const Areas &areas) {
+  note_areas(sample, areas);
+  sample.area_ready = 0x3;
 }
 
 inline void apply_frame(RadarView &view, const MwcpSample &sample) {
@@ -208,7 +237,20 @@ inline void apply_frame(RadarView &view, const MwcpSample &sample) {
   if (sample.has_areas) {
     view.has_areas = true;
     view.area_bits = sample.area_bits;
+    view.has_area_ready = sample.has_area_ready;
+    view.area_ready = sample.area_ready;
     view.area_ms = sample.sample_ms;
+  }
+  if (sample.has_enhanced) {
+    view.has_enhanced = true;
+    view.enhanced_presence = sample.enhanced_presence;
+  }
+  view.gate_n = sample.gate_n;
+  if (sample.gate_n > 0 && sample.gate_n <= 16) {
+    for (uint8_t i = 0; i < sample.gate_n; i++) {
+      view.gate_move[i] = sample.gate_move[i];
+      view.gate_still[i] = sample.gate_still[i];
+    }
   }
   if (sample.has_presence) {
     view.has_presence = true;

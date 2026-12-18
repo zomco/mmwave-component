@@ -490,7 +490,9 @@ void RD03EComponent::handle_data_frame_() {
       slot.range = true;
       slot.range_cm = distance_cm;
     }
-    mwcp_host::note_areas(sample, this->areas_);
+    sample.has_enhanced = true;
+    sample.enhanced_presence = this->boundary_gates_presence_ ? (present_now && in_boundary_now) : present_now;
+    mwcp_host::note_band_areas(sample, this->areas_);
     this->emit_mwcp_(sample);
   }
 

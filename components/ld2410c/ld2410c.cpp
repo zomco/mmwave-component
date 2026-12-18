@@ -686,7 +686,16 @@ void LD2410CComponent::handle_periodic_data_() {
     const float range_cm = detected ? static_cast<float>(detection_distance) : 0.f;
     const float speed = (target_state == 0x01) ? 999.f : 0.f;
     this->areas_.update_bands(detected, in_boundary, range_cm, speed, millis());
-    mwcp_host::note_areas(sample, this->areas_);
+    sample.has_enhanced = true;
+    sample.enhanced_presence = presence;
+    if (engineering_mode) {
+      sample.gate_n = TOTAL_GATES;
+      for (uint8_t i = 0; i < TOTAL_GATES; i++) {
+        sample.gate_move[i] = this->buffer_data_[19 + i];
+        sample.gate_still[i] = this->buffer_data_[28 + i];
+      }
+    }
+    mwcp_host::note_band_areas(sample, this->areas_);
     this->emit_mwcp_(sample);
   }
   this->publish_areas_();

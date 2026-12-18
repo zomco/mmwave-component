@@ -99,6 +99,7 @@ class Occupancy {
     areas_[i].v[areas_[i].n++] = {x, y};
   }
   bool occupied(uint8_t i) const { return i < kAreas && occupied_[i]; }
+  bool defined(uint8_t i) const { return i < kAreas && areas_[i].ready(); }
 
   void update(const Sample *samples, uint8_t n, uint32_t now_ms = 0) {
     bool next[kAreas]{};

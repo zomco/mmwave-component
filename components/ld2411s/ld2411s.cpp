@@ -338,7 +338,9 @@ void LD2411SComponent::process_packet_() {
       slot.range = true;
       slot.range_cm = dist_cm;
     }
-    mwcp_host::note_areas(sample, this->areas_);
+    sample.has_enhanced = true;
+    sample.enhanced_presence = this->boundary_gates_presence_ ? (detected && pos.in_boundary) : detected;
+    mwcp_host::note_band_areas(sample, this->areas_);
     this->emit_mwcp_(sample);
   }
   if (now_ms - this->last_publish_ms_ < 1000) {

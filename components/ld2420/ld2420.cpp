@@ -553,7 +553,16 @@ void LD2420Component::handle_energy_mode_(uint8_t *buffer, int len) {
       slot.range = true;
       slot.range_cm = sample.distance_cm;
     }
-    mwcp_host::note_areas(sample, this->areas_);
+    sample.has_enhanced = true;
+    sample.enhanced_presence = this->boundary_gates_presence_ ? (this->presence_ && area_pos.in_boundary) : this->presence_;
+    if (this->gate_energy_[0] || this->presence_) {
+      sample.gate_n = TOTAL_GATES > 16 ? 16 : TOTAL_GATES;
+      for (uint8_t i = 0; i < sample.gate_n; i++) {
+        const uint16_t energy = this->gate_energy_[i];
+        sample.gate_move[i] = energy > 255 ? 255 : static_cast<uint8_t>(energy);
+      }
+    }
+    mwcp_host::note_band_areas(sample, this->areas_);
     this->emit_mwcp_(sample);
   }
 
@@ -651,7 +660,16 @@ void LD2420Component::handle_simple_mode_(const uint8_t *inbuf, int len) {
       slot.range = true;
       slot.range_cm = sample.distance_cm;
     }
-    mwcp_host::note_areas(sample, this->areas_);
+    sample.has_enhanced = true;
+    sample.enhanced_presence = this->boundary_gates_presence_ ? (this->presence_ && area_pos.in_boundary) : this->presence_;
+    if (this->gate_energy_[0] || this->presence_) {
+      sample.gate_n = TOTAL_GATES > 16 ? 16 : TOTAL_GATES;
+      for (uint8_t i = 0; i < sample.gate_n; i++) {
+        const uint16_t energy = this->gate_energy_[i];
+        sample.gate_move[i] = energy > 255 ? 255 : static_cast<uint8_t>(energy);
+      }
+    }
+    mwcp_host::note_band_areas(sample, this->areas_);
     this->emit_mwcp_(sample);
   }
 

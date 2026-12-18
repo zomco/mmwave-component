@@ -599,7 +599,9 @@ void ld2412Component::handle_periodic_data_(size_t frame_len) {
     // measured radial speed and must not be copied onto the sample.
     const float speed = (target_state == 0x01) ? 999.f : 0.f;
     this->areas_.update_bands(located, in_boundary, range_cm, speed, millis());
-    mwcp_host::note_areas(sample, this->areas_);
+    sample.has_enhanced = true;
+    sample.enhanced_presence = (this->boundary_gates_presence_ && have_position) ? (presence && in_boundary) : presence;
+    mwcp_host::note_band_areas(sample, this->areas_);
     this->emit_mwcp_(sample);
   }
   this->publish_areas_();
