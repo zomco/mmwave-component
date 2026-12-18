@@ -141,7 +141,7 @@ jobs:
           EVIDENCE: ${{ inputs.test_evidence }}
           SOURCE_COMMIT: ${{ github.sha }}
         run: |
-          if [ "$CHANNEL" = alpha ]; then
+          if [ "$CHANNEL" = alpha ] || [ "$CHANNEL" = stable ]; then
             python3 scripts/releases.py package firmware release "$VERSION" "$SOURCE_COMMIT" "$ESPHOME"
           else
             gh release view "$ALPHA" --repo "$REPOSITORY" --json isDraft --jq '.isDraft == false' | grep -qx true

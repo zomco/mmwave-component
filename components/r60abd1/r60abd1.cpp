@@ -335,15 +335,33 @@ void R60ABD1Component::handle_presence_frame_() {
       publish_presence_();
     } break;
 
-    case 0x02:  // 运动状态: 00=无, 01=静止, 02=活跃
-      if (motion_sensor_)
-        motion_sensor_->publish_state(static_cast<float>(rx_buf_[0]));
+    case 0x02: {  // 运动状态: 00=无, 01=静止, 02=活跃
+      if (data_len_ >= 1) {
+        R60HostObservation sample;
+        sample.kind = 2;
+        sample.motion = rx_buf_[0];
+        sample.rate = static_cast<float>(rx_buf_[0]);
+        sample.sample_ms = millis();
+        notify_host_(sample);
+        if (motion_sensor_)
+          motion_sensor_->publish_state(static_cast<float>(rx_buf_[0]));
+      }
       break;
+    }
 
-    case 0x03:  // 体动幅度: 0-100，1B
-      if (body_movement_ && data_len_ >= 1)
-        body_movement_->publish_state(static_cast<float>(rx_buf_[0]));
+    case 0x03: {  // 体动幅度: 0-100，1B
+      if (data_len_ >= 1) {
+        R60HostObservation sample;
+        sample.kind = 3;
+        sample.body = rx_buf_[0];
+        sample.rate = static_cast<float>(rx_buf_[0]);
+        sample.sample_ms = millis();
+        notify_host_(sample);
+        if (body_movement_)
+          body_movement_->publish_state(static_cast<float>(rx_buf_[0]));
+      }
       break;
+    }
 
     case 0x04: {  // 人体距离: 2B，单位 cm
       if (data_len_ >= 2) {
@@ -503,6 +521,11 @@ void R60ABD1Component::handle_sleep_frame_() {
             break;
         }
         sleep_state_->publish_state(s);
+        R60HostObservation sample;
+        sample.kind = 9;
+        sample.rate = static_cast<float>(rx_buf_[0] <= 3 ? rx_buf_[0] : 3);
+        sample.sample_ms = millis();
+        notify_host_(sample);
         ESP_LOGD(TAG, "Sleep state: %s", s);
       }
       break;
@@ -694,6 +717,12 @@ void R60ABD1Component::publish_areas_() {
     if (!area_occupied_[i]->has_state() || area_occupied_[i]->state != on)
       area_occupied_[i]->publish_state(on);
   }
+  R60HostObservation sample;
+  sample.kind = 10;
+  sample.distance_cm = static_cast<uint16_t>((areas_.occupied(0) ? 1 : 0) | (areas_.occupied(1) ? 2 : 0) |
+                                              (areas_.occupied(2) ? 4 : 0));
+  sample.sample_ms = millis();
+  notify_host_(sample);
 }
 
 /**

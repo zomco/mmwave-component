@@ -119,7 +119,7 @@ CONFIG_SCHEMA = cv.All(
             # ESPHOME_PROJECT_VERSION instead, so a stamped version: line wins.
             cv.Optional(CONF_FIRMWARE_VERSION, default="mwcp-host"): cv.All(cv.string, cv.Length(min=1, max=64)),
             cv.Optional(CONF_RELEASE_CHANNEL, default="development"): cv.one_of(
-                "alpha", "beta", "development", "dev", lower=True
+                "alpha", "beta", "stable", "development", "dev", lower=True
             ),
             cv.Optional(CONF_BUILD_PROFILE, default="host-enabled"): cv.All(cv.string, cv.Length(min=1, max=32)),
             cv.Optional(CONF_GIT_SHA): validate_git_sha,
@@ -199,9 +199,18 @@ async def to_code(config):
                 raise cv.Invalid(
                     f"mmwave_host release_channel must be 'alpha' for alpha project version '{proj_version}', got '{rel_channel}'"
                 )
+        elif re.fullmatch(r"v?\d+\.\d+\.\d+", proj_version):
+            if rel_channel != "stable":
+                raise cv.Invalid(
+                    f"mmwave_host release_channel must be 'stable' for release version '{proj_version}', got '{rel_channel}'"
+                )
         elif rel_channel == "alpha":
             raise cv.Invalid(
                 f"mmwave_host release_channel cannot be 'alpha' for non-alpha project version '{proj_version}'"
+            )
+        elif rel_channel == "stable":
+            raise cv.Invalid(
+                f"mmwave_host release_channel cannot be 'stable' for version '{proj_version}'"
             )
     elif rel_channel == "alpha":
         raise cv.Invalid(

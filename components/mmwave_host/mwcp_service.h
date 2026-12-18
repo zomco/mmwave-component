@@ -91,6 +91,15 @@ struct RadarView {
   bool has_still_energy = false;
   uint16_t still_energy = 0;
   uint32_t energy_ms = 0;
+  bool has_body = false;
+  uint8_t body = 0;
+  uint32_t body_ms = 0;
+  bool has_sleep = false;
+  uint8_t sleep_code = 0;
+  uint32_t sleep_ms = 0;
+  bool has_areas = false;
+  uint8_t area_bits = 0;
+  uint32_t area_ms = 0;
   int target_n = 0;
   RadarTarget targets[kRadarTargetCap]{};
 };
@@ -155,6 +164,9 @@ inline void apply_frame(RadarView &view, const MwcpSample &sample) {
     view.has_motion = false;
     view.has_moving_energy = false;
     view.has_still_energy = false;
+    view.has_body = false;
+    view.has_sleep = false;
+    view.has_areas = false;
     return;
   }
   view.seen_frame = true;

@@ -45,6 +45,26 @@ inline void apply_observation(RadarView &view, uint8_t kind, bool presence, uint
     view.in_boundary = in_boundary;
     view.position_ms = sample_ms;
   }
+  if (kind == 2) {
+    view.has_motion = true;
+    view.motion_state = static_cast<uint8_t>(rate);
+    view.motion_ms = sample_ms;
+  }
+  if (kind == 3) {
+    view.has_body = true;
+    view.body = static_cast<uint8_t>(rate);
+    view.body_ms = sample_ms;
+  }
+  if (kind == 9) {
+    view.has_sleep = true;
+    view.sleep_code = static_cast<uint8_t>(rate);
+    view.sleep_ms = sample_ms;
+  }
+  if (kind == 10) {
+    view.has_areas = true;
+    view.area_bits = static_cast<uint8_t>(distance_cm & 7);
+    view.area_ms = sample_ms;
+  }
 }
 
 struct TelemetryShape {

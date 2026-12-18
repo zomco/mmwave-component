@@ -262,15 +262,19 @@ def validate_bundle(meta, bundle_path):
     if meta["channel"] in ("alpha", "stable") and meta["binaryVersion"] != meta["version"]:
         raise ValueError("Built binary version mismatch")
     if meta["channel"] == "stable":
-        # A missing flag is not "tested". Only an explicit false is accepted
-        # for a software-only Stable build. True requires non-empty evidence
-        # and is never written by package().
-        if meta.get("hardwareTested") is True and not str(meta.get("hardwareTestEvidence", "")).strip():
+        tested = meta.get("hardwareTested")
+        evidence = meta.get("hardwareTestEvidence")
+        # bool is a subclass of int; reject 0/1 and strings explicitly.
+        if type(tested) is not bool or not isinstance(evidence, str):
+            raise ValueError("Stable hardwareTested must be a boolean and evidence a string")
+        if tested and not evidence.strip():
             raise ValueError("hardwareTested requires evidence")
-        if meta.get("hardwareTested") not in (True, False):
-            raise ValueError("Stable must record hardwareTested true or false")
-    if meta["channel"] == "beta" and (meta.get("promotedFrom") != meta["binaryVersion"] or not meta.get("hardwareTestEvidence", "").strip()):
-        raise ValueError("Beta requires a tested Alpha provenance")
+    if meta["channel"] == "beta":
+        if channel(meta.get("binaryVersion")) != "alpha" or meta.get("promotedFrom") != meta["binaryVersion"]:
+            raise ValueError("Beta can only promote an Alpha binary")
+        evidence = meta.get("hardwareTestEvidence")
+        if not isinstance(evidence, str) or not evidence.strip():
+            raise ValueError("Beta requires a tested Alpha provenance")
     datetime.fromisoformat(meta["publishedAt"].replace("Z", "+00:00"))
     if sha(Path(bundle_path).read_bytes()) != meta["bundleSha256"]:
         raise ValueError("Bundle checksum mismatch")
@@ -291,6 +295,8 @@ def validate_bundle(meta, bundle_path):
             if target["radarId"] in seen or target["chipFamily"] != "ESP32-C3" or not target["boardIds"]:
                 raise ValueError("Invalid firmware target")
             seen.add(target["radarId"])
+        if meta["channel"] == "stable" and set(seen) != set(PUBLIC_IDS):
+            raise ValueError("A Stable release must contain exactly the public eleven models")
             key = f"{folder}/manifest.json"
             if target["manifest"] != f"firmware/{meta['version']}/{key}" or target["manifestSha256"] != meta["files"][key]:
                 raise ValueError("Manifest path/checksum mismatch")

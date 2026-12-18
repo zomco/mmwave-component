@@ -2289,12 +2289,12 @@ void Service::poll(uint32_t now_ms) {
     add_metric("heart_rate", radar_->has_heart, bit_off(MWCP_CAP_HEART), radar_->heart, radar_->heart_ms, false);
     add_metric("diagnostics.local_z", legacy_caps ? radar_->has_xy : radar_->has_z, bit_off(MWCP_CAP_Z),
                radar_->local_z, radar_->position_ms, true);
-    add_metric("speed.cm_s", false, true, 0, 0, true);
-    add_metric("motion.state", legacy_caps ? false : radar_->has_motion, bit_off(MWCP_CAP_MOTION), radar_->motion_state,
-               radar_->motion_ms, true);
-    add_metric("body.movement", false, bit_off(MWCP_CAP_BODY), 0, 0, true);
-    add_metric("sleep.state", false, bit_off(MWCP_CAP_SLEEP), 0, 0, true);
-    add_metric("areas.occupancy", false, bit_off(MWCP_CAP_AREAS), 0, 0, true);
+    add_metric("speed.cm_s", radar_->has_speed, bit_off(MWCP_CAP_SPEED), radar_->speed_cm_s, radar_->position_ms, false);
+    add_metric("motion.state", radar_->has_motion, bit_off(MWCP_CAP_MOTION), radar_->motion_state, radar_->motion_ms,
+               true);
+    add_metric("body.movement", radar_->has_body, bit_off(MWCP_CAP_BODY), radar_->body, radar_->body_ms, true);
+    add_metric("sleep.state", radar_->has_sleep, bit_off(MWCP_CAP_SLEEP), radar_->sleep_code, radar_->sleep_ms, true);
+    add_metric("areas.occupancy", radar_->has_areas, bit_off(MWCP_CAP_AREAS), radar_->area_bits, radar_->area_ms, true);
     if (!legacy_caps && radar_->has_moving_energy)
       add_metric("motion.moving_energy", true, false, radar_->moving_energy, radar_->energy_ms, true);
     if (!legacy_caps && radar_->has_still_energy)
@@ -2319,9 +2319,9 @@ void Service::poll(uint32_t now_ms) {
         if (target.range) {
           wr = snprintf(one, sizeof(one),
                         "%s{\"id\":\"t%u\",\"range_cm\":%u,\"position_quality\":\"valid\",\"position_ms\":%lu,"
-                        "\"boundary\":\"not_applicable\",\"speed_cm_s\":null}",
+                        "\"boundary\":\"not_applicable\",\"speed_cm_s\":%s}",
                         targets[0] ? "," : "", static_cast<unsigned>(target.slot),
-                        static_cast<unsigned>(target.range_cm), static_cast<unsigned long>(radar_->position_ms));
+                        static_cast<unsigned>(target.range_cm), static_cast<unsigned long>(radar_->position_ms), speed);
         } else {
           wr = snprintf(one, sizeof(one),
                         "%s{\"id\":\"t%u\",\"local_cm\":[%.1f,%.1f],\"room_cm\":%s,\"position_quality\":\"valid\","
